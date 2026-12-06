@@ -45,14 +45,30 @@ A desktop 2D orthogonal electronic CAD application for designing, routing, and p
 - **Transparent PCB Toggle**: Makes the perfboard substrate semi-transparent so back-side solder traces, opposite-side silhouettes, and conductive net highlights are visible and selectable directly from the Front View.
 - **Transparent Components Toggle**: Makes component artwork semi-transparent independently of the PCB, solder traces, and jumper wires in both views.
 - **Double-View Toggle**: Splits the viewport side-by-side (**Front** & **Back**) with live synchronized edits, mirrored wheel zoom, a mirrored `"+"` partner cursor matching the exact corresponding board coordinate, and a right-click middle splitter menu (`← / →`) to swap Left and Right sides.
-- **Split Inspector Panel**: Always displays active tool/mode settings in the top pane while dynamically revealing selected Component, Jumper, or Solder Path properties in the bottom pane (automatically hidden when nothing is selected).
+- **Content Browser & Split Inspector**: In **Select (`1`)**, **Solder (`2`)**, and **Jumper (`3`)** modes, the top Inspector pane shows the **Content Browser** (collapsible Components Collection, search filter, and eye toggles for individual components, Solders, Jumpers, and Perfboard — hiding the Perfboard from the front side reveals the solder traces underneath). Selected Component, Jumper, or Solder Path properties appear in the bottom pane.
+- **Bottom-View Jumper Hole Indicators**: Holes with an attached jumper render a colored solder-joint dome matching the jumper's wire color on the bottom view for instant identification.
 
 ![Viewing Options](images/Viewing%20options.png)
 
-### 3. Procedural Perfboard & Workspace
+### 3. Part Maker (Custom Component Editor)
+Design your own custom footprints and parts visually! Launch it from the **`Part Maker`** button next to `COMPONENTS TOOLBOX`, the **`Can't find what you are looking for?`** button when searching, or standalone via `python part_maker.py`:
+
+![Part Maker](images/PartMaker.png)
+
+- **CAD & Paint Drawing Tools**: **Rectangle** (`R`, toggleable rounded or sharp 90° corners), **Circle/Ellipse** (`C`), **Line** (`L`, straight or **Curved Line** Bézier with adjustable **Thickness**), **Text** (`T`), **Fill Bucket** (`F`), and **Add Pin** (`P`).
+- **Live `mm / in` Edge Dimensions**: Selecting any shape displays centered X and Y dimension badges (`mm` and `in` are separately clickable to type exact dimensions) alongside zoom-invariant resize handles.
+- **Photoshop-Style Smart Snapping**: Moving, resizing, or drawing lines snaps to the `2.54 mm` grid by default (`Ctrl` for `1.27 mm` half-step, `Shift` for free movement) with semi-transparent pink alignment guides.
+- **Photoshop-Style Layers**: Create, duplicate, rename, reorder (`▲`/`▼`), lock, and toggle visibility on layers.
+- **Cutter (Through-Hole) Boolean**: Mark any shape as a **Cutter** to subtract it as a high-resolution through-hole from all overlapping shapes.
+- **Drag & Drop Reference Image**: Drag images from disk or **directly from your web browser** onto the canvas to trace over them (movable, resizeable, rotatable, adjustable opacity, non-grid snapping; excluded from final exported SVGs).
+- **Save & Import**: Save directly into PerfBoardMaker's `Custom Parts` library, export `.svg`, or save/open `.pmpart` files (and drag & drop `.pmpart` files directly onto PerfBoardMaker to import and place).
+
+### 4. Procedural Perfboard, Fritzing Search & Workspace
+- **Built-in & Online Fritzing Library**: Search local components and online Fritzing libraries directly from the Components Toolbox, import `.fzpz`/`.fzp` files, or remove downloaded parts.
+- **Collapsible Components Panel**: Toggle the left **`📦 Components Panel`** button in the toolbar to claim extra canvas space when routing.
 - **Edge-Drag Dynamic Resizing**: Drag any edge or corner of the perfboard in the canvas to add or remove rows/columns without shifting existing components, solder traces, or jumpers out of place.
-- **Board Themes & Presets**: Choose *Green FR4*, *Phenolic Brown (Bakelite)*, *Blue FR4*, or *Matte Black FR4* (your last used theme is remembered across launches). Board presets include Standard (`34×24`), Small (`24×18`), Compact (`20×14`), Large (`48×32`), Eurocard (`60×40`), or Custom dimensions.
-- **Project Workflow**: `.pbrd` JSON project save/load, automatic launch fit-to-board, **200-step Undo/Redo**, periodic **Autosave** snapshots, and high-resolution **PNG Export (`Ctrl+E`)**.
+- **Board Themes, Coordinate Labels & Presets**: Choose *Green FR4*, *Phenolic Brown (Bakelite)*, *Blue FR4*, or *Matte Black FR4*. Switch **Columns** and **Rows** between **Letters** and **Numbers** anytime under **Settings → Coordinate Labels**.
+- **Project Workflow & Export (`Ctrl+E`)**: `.pbrd` JSON project save/load, **200-step Undo/Redo**, periodic **Autosave** snapshots, and an **Export Board Image** dialog with resolution/scale presets, `PNG`/`JPEG`/`WebP` quality, background options, Front/Back/Both view cycling, and per-view **Perfboard Transparent**, **Components Transparent**, and **Blue Solder** toggles.
 
 ![4 Perfboard Themes](images/Themes.png)
 
@@ -85,6 +101,7 @@ A desktop 2D orthogonal electronic CAD application for designing, routing, and p
 | **`Ctrl+B`** *(Shape Perfboard)* | Bevel selected vertex/vertices (Mouse: radius, Wheel: `0–20` curve points, Left-click: apply, Right-click/`Esc`: cancel) |
 | **`Shift` / `Ctrl+Shift` while rotating** *(Shape)* | Snap cutout rotation to 15° (relative / absolute world) |
 | **`Delete` / `Backspace`** | Delete selected component, jumper, or solder path |
+| **`H` / `Alt+H`** | Hide selected object *(Select mode)* / Unhide all hidden objects *(Global)* |
 | **`Esc`** | Clear current selection or cancel active tool action |
 | **`Space + Drag` / `Middle` / `Right Drag`** | Pan canvas |
 | **`Mouse Wheel`** | Zoom in / out |
