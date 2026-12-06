@@ -34,7 +34,7 @@ A desktop 2D orthogonal electronic CAD application for designing, routing, and p
 - **Shape Perfboard Mode (`5`)**:
   - Cut custom board outlines and cutouts using **Rectangle**, **Rounded Rectangle**, **Oval**, **Inverted Oval**, or **Custom Shape**, with an **Invert Shape** toggle to cut either inside or outside any shape.
   - Holes completely covered by a cutter shape are automatically disabled. Cutouts are borderless, freeform (not grid-snapped), and support **click-through selection cycling** across overlapping shapes, **move/resize**, and **rotation** (`Shift` for relative 15° snap, `Ctrl+Shift` for absolute world 15° snap).
-  - **Custom Shape & Blender-Style Vertex Bevel (`Ctrl+B`)**: Click to place closed polygon vertices with 5-pixel X/Y auto-alignment, drag vertices to adjust, **`Shift+Click`** to multi-select vertices, and press **`Ctrl+B`** to dynamically bevel one or more vertices simultaneously (move mouse to set radius, scroll wheel for `0–20` curve segments, left-click to apply, right-click/`Esc` to cancel).
+  - **Custom Shape & Vertex Bevel (`Ctrl+B`)**: Click to place closed polygon vertices with 5-pixel X/Y auto-alignment, drag vertices to adjust, **`Shift+Click`** to multi-select vertices, and press **`Ctrl+B`** to dynamically bevel one or more vertices simultaneously (move mouse to set radius, scroll wheel for `0–20` curve segments, left-click to apply, right-click/`Esc` to cancel).
 
 ![Shape Perfboard Mode](images/Shape%20Board.png)
 
@@ -57,8 +57,8 @@ Design your own custom footprints and parts visually! Launch it from the **`Part
 
 - **CAD & Paint Drawing Tools**: **Rectangle** (`R`, toggleable rounded or sharp 90° corners), **Circle/Ellipse** (`C`), **Line** (`L`, straight or **Curved Line** Bézier with adjustable **Thickness**), **Text** (`T`), **Fill Bucket** (`F`), and **Add Pin** (`P`).
 - **Live `mm / in` Edge Dimensions**: Selecting any shape displays centered X and Y dimension badges (`mm` and `in` are separately clickable to type exact dimensions) alongside zoom-invariant resize handles.
-- **Photoshop-Style Smart Snapping**: Moving, resizing, or drawing lines snaps to the `2.54 mm` grid by default (`Ctrl` for `1.27 mm` half-step, `Shift` for free movement) with semi-transparent pink alignment guides.
-- **Photoshop-Style Layers**: Create, duplicate, rename, reorder (`▲`/`▼`), lock, and toggle visibility on layers.
+- **Smart Snapping**: Moving, resizing, or drawing lines snaps to the `2.54 mm` grid by default (`Ctrl` for `1.27 mm` half-step, `Shift` for free movement) with semi-transparent pink alignment guides.
+- **Layers**: Create, duplicate, rename, reorder (`▲`/`▼`), lock, and toggle visibility on layers.
 - **Cutter (Through-Hole) Boolean**: Mark any shape as a **Cutter** to subtract it as a high-resolution through-hole from all overlapping shapes.
 - **Drag & Drop Reference Image**: Drag images from disk or **directly from your web browser** onto the canvas to trace over them (movable, resizeable, rotatable, adjustable opacity, non-grid snapping; excluded from final exported SVGs).
 - **Save & Import**: Save directly into PerfBoardMaker's `Custom Parts` library, export `.svg`, or save/open `.pmpart` files (and drag & drop `.pmpart` files directly onto PerfBoardMaker to import and place).
