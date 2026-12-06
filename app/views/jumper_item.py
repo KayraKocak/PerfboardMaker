@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QGraphicsItem, QStyleOptionGraphicsItem, QWidget, QGraphicsSceneMouseEvent
 )
 from PyQt6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QPainterPath, QPainterPathStroker, QCursor
+    QPainter, QColor, QPen, QBrush, QPainterPath, QPainterPathStroker, QCursor, QRadialGradient
 )
 from PyQt6.QtCore import Qt, QRectF, QPointF
 from app.models.board import BoardConfig
@@ -266,6 +266,30 @@ class JumperItem(QGraphicsItem):
                         painter.setPen(QPen(QColor(base_color.red(), base_color.green(), base_color.blue(), 100), 1.0))
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.drawEllipse(pt, 3.5, 3.5)
+
+        # 5b. Bottom View: Colored solder-joint style on jumper-attached holes (matching draw_solder_joint)
+        if cfg.view_side == "bottom" and len(pix_pts) >= 2:
+            pad_r = 6.0
+            pin_r = 2.4
+            for pt, pin_ref in ((pix_pts[0], self.jumper.start_pin), (pix_pts[-1], self.jumper.end_pin)):
+                if pin_ref is not None:
+                    continue
+                solder_grad = QRadialGradient(pt.x(), pt.y(), pad_r)
+                solder_grad.setColorAt(0.0, base_color.lighter(135))
+                solder_grad.setColorAt(0.6, base_color)
+                solder_grad.setColorAt(1.0, base_color.darker(135))
+                painter.setPen(QPen(base_color.darker(175), 0.8))
+                painter.setBrush(QBrush(solder_grad))
+                painter.drawEllipse(pt, pad_r, pad_r)
+
+                lead_grad = QRadialGradient(pt.x() - 0.5, pt.y() - 0.5, pin_r)
+                lead_grad.setColorAt(0.0, QColor(250, 250, 255))
+                lead_grad.setColorAt(0.8, QColor(170, 175, 185))
+                lead_grad.setColorAt(1.0, QColor(90, 95, 105))
+                painter.setPen(QPen(QColor(70, 75, 80), 0.6))
+                painter.setBrush(QBrush(lead_grad))
+                painter.drawEllipse(pt, pin_r, pin_r)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
 
         # 6. Selection / Handle Visuals
         if self.isSelected() or self._hovered_handle_idx is not None:

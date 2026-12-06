@@ -240,10 +240,10 @@ class BoardItem(QGraphicsItem):
         painter.setFont(font)
         painter.setPen(theme["silkscreen"])
 
-        # Top & Bottom Column Labels (A, B, C...)
+        # Top & Bottom Column Labels
         for c in range(cfg.cols):
             x, _ = cfg.grid_to_board_pos(c, 0)
-            col_name = col_index_to_name(c)
+            col_name = cfg.format_col_label(c)
             # Top label
             painter.drawText(QRectF(x - cfg.pitch_px / 2, 2, cfg.pitch_px, cfg.margin_px - 4),
                              Qt.AlignmentFlag.AlignCenter, col_name)
@@ -251,10 +251,10 @@ class BoardItem(QGraphicsItem):
             painter.drawText(QRectF(x - cfg.pitch_px / 2, cfg.height_px - cfg.margin_px + 2, cfg.pitch_px, cfg.margin_px - 4),
                              Qt.AlignmentFlag.AlignCenter, col_name)
 
-        # Left & Right Row Labels (1, 2, 3...)
+        # Left & Right Row Labels
         for r in range(cfg.rows):
             _, y = cfg.grid_to_board_pos(0, r)
-            row_num = str(r + 1)
+            row_num = cfg.format_row_label(r)
             # Left label
             painter.drawText(QRectF(2, y - cfg.pitch_px / 2, cfg.margin_px - 4, cfg.pitch_px),
                              Qt.AlignmentFlag.AlignCenter, row_num)

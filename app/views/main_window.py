@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QToolBar, QStatusBar, QLabel, QDockWidget, QFileDialog,
     QMessageBox, QInputDialog, QComboBox, QWidget, QVBoxLayout, QHBoxLayout,
     QToolButton, QSplitter, QSplitterHandle, QPushButton, QMenu, QWidgetAction,
-    QProgressDialog,
+    QProgressDialog, QDialog, QFormLayout, QDialogButtonBox,
 )
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QPainter, QColor
 from PyQt6.QtCore import Qt, QSize, QRectF, QTimer, QSettings, QObject, pyqtSignal
@@ -351,6 +351,7 @@ class MainWindow(QMainWindow):
             cv.cutout_selection_changed.connect(self.properties.set_selected_cutout)
             cv.cutout_tool_synced.connect(self._on_canvas_cutout_tool_synced)
             cv.objects_unhidden.connect(self.properties.reset_visibility_states)
+            cv.pmpart_imported.connect(self._on_pmpart_imported)
 
         self.canvas.view_side_changed.connect(self._on_view_side_changed)
 
@@ -576,11 +577,30 @@ class MainWindow(QMainWindow):
         self.act_mode_shape.triggered.connect(lambda: self._set_app_mode("shape"))
         view_menu.addAction(self.act_mode_shape)
 
+        view_menu.addSeparator()
+
+        self.act_toggle_toolbox = QAction("📦 Components Panel", self)
+        self.act_toggle_toolbox.setCheckable(True)
+        self.act_toggle_toolbox.setChecked(True)
+        self.act_toggle_toolbox.setToolTip("Show or hide the left Components Toolbox panel")
+        self.act_toggle_toolbox.toggled.connect(self._on_toggle_toolbox)
+        self.dock_toolbox.visibilityChanged.connect(self._on_toolbox_dock_visibility_changed)
+        view_menu.addAction(self.act_toggle_toolbox)
+
+        # --- SETTINGS MENU ---
+        settings_menu = menubar.addMenu("&Settings")
+        self.act_coord_labels = QAction("🔢 Coordinate Labels (Letters / Numbers)...", self)
+        self.act_coord_labels.triggered.connect(self._open_coordinate_labels_dialog)
+        settings_menu.addAction(self.act_coord_labels)
+
     def _build_toolbar(self):
         tb = QToolBar("Main Toolbar", self)
         tb.setMovable(False)
         tb.setIconSize(QSize(18, 18))
         self.addToolBar(tb)
+
+        tb.addAction(self.act_toggle_toolbox)
+        tb.addSeparator()
 
         # Undo / Redo actions
         tb.addAction(self.act_undo)
@@ -743,8 +763,55 @@ class MainWindow(QMainWindow):
             self.canvas.placement_ghost_item.rotate_ccw()
             self.canvas.placement_rotation = self.canvas.placement_ghost.rotation
 
+    def _on_pmpart_imported(self, comp_def):
+        self.toolbox._on_custom_part_saved(comp_def)
+        self.statusBar().showMessage(f"✅ Imported custom part '{comp_def.name}' into {comp_def.category}.", 5000)
+
     def _on_hover_hole_changed(self, col: int, row: int, col_name: str):
-        self.lbl_hole_coord.setText(f"Hole: {col_name}{row + 1} (Col: {col}, Row: {row})")
+        c_lbl = self.config.format_col_label(col)
+        r_lbl = self.config.format_row_label(row)
+        self.lbl_hole_coord.setText(f"Hole: {c_lbl}{r_lbl} (Col: {col}, Row: {row})")
+
+    def _on_toggle_toolbox(self, visible: bool):
+        if self.dock_toolbox.isVisible() != visible:
+            self.dock_toolbox.setVisible(visible)
+
+    def _on_toolbox_dock_visibility_changed(self, visible: bool):
+        self.act_toggle_toolbox.blockSignals(True)
+        self.act_toggle_toolbox.setChecked(visible)
+        self.act_toggle_toolbox.blockSignals(False)
+
+    def _open_coordinate_labels_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Board Coordinate Labels")
+        dlg.setMinimumWidth(320)
+        v = QVBoxLayout(dlg)
+        form = QFormLayout()
+
+        combo_col = QComboBox()
+        combo_col.addItems(["Letters (A, B, C...)", "Numbers (1, 2, 3...)"])
+        combo_col.setCurrentIndex(1 if getattr(self.config, "col_label_mode", "letters") == "numbers" else 0)
+        form.addRow("Columns (Top & Bottom):", combo_col)
+
+        combo_row = QComboBox()
+        combo_row.addItems(["Numbers (1, 2, 3...)", "Letters (A, B, C...)"])
+        combo_row.setCurrentIndex(1 if getattr(self.config, "row_label_mode", "numbers") == "letters" else 0)
+        form.addRow("Rows (Left & Right):", combo_row)
+
+        v.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        v.addWidget(buttons)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        self.config.col_label_mode = "numbers" if combo_col.currentIndex() == 1 else "letters"
+        self.config.row_label_mode = "letters" if combo_row.currentIndex() == 1 else "numbers"
+        self.canvas.board_item.update()
+        self.canvas._notify_partner_sync(full=False)
+        self.canvas.record_undo_snapshot()
 
     def _on_selection_changed(self, item):
         self.properties.set_selected_item(item)
@@ -1222,7 +1289,11 @@ class MainWindow(QMainWindow):
 
         w = settings["width"]
         h = settings["height"]
-        pix = QPixmap(w, h)
+        view_mode = settings.get("view_mode", "front")
+        gap = max(16, int(round(w * 0.04))) if view_mode == "both" else 0
+        total_w = (w * 2 + gap) if view_mode == "both" else w
+
+        pix = QPixmap(total_w, h)
         bg = settings["background"]
         if bg == "transparent":
             pix.fill(Qt.GlobalColor.transparent)
@@ -1236,7 +1307,27 @@ class MainWindow(QMainWindow):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
 
-        self.canvas.scene.render(painter, target=QRectF(pix.rect()), source=self.canvas.board_item.boundingRect())
+        if view_mode in ("both", "front"):
+            self.canvas.render_export_view(
+                painter,
+                target_rect=QRectF(0, 0, w, h),
+                side="top",
+                perfboard_transparent=settings.get("front_perfboard_transparent", False),
+                components_transparent=settings.get("front_components_transparent", False),
+                blue_solder=settings.get("front_blue_solder", False),
+            )
+
+        if view_mode in ("both", "back"):
+            x_off = (w + gap) if view_mode == "both" else 0
+            self.canvas.render_export_view(
+                painter,
+                target_rect=QRectF(x_off, 0, w, h),
+                side="bottom",
+                perfboard_transparent=settings.get("back_perfboard_transparent", False),
+                components_transparent=settings.get("back_components_transparent", False),
+                blue_solder=False,
+            )
+
         painter.end()
 
         save_quality = -1 if fmt == "PNG" else settings["quality"]

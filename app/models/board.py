@@ -257,7 +257,19 @@ class BoardConfig:
     view_side: Literal["top", "bottom"] = "top"
     transparent: bool = False
     transparent_components: bool = False
+    col_label_mode: str = "letters"  # "letters" or "numbers"
+    row_label_mode: str = "numbers"  # "numbers" or "letters"
     cutouts: list[BoardCutout] = field(default_factory=list)
+
+    def format_col_label(self, col: int) -> str:
+        if self.col_label_mode == "numbers":
+            return str(col + 1)
+        return col_index_to_name(col)
+
+    def format_row_label(self, row: int) -> str:
+        if self.row_label_mode == "letters":
+            return col_index_to_name(row)
+        return str(row + 1)
 
     @property
     def width_px(self) -> float:

@@ -35,6 +35,8 @@ def serialize_state(
             "pitch_px": config.pitch_px,
             "style": config.style,
             "view_side": config.view_side,
+            "col_label_mode": getattr(config, "col_label_mode", "letters"),
+            "row_label_mode": getattr(config, "row_label_mode", "numbers"),
             "cutouts": [
                 {
                     "shape": c.shape,

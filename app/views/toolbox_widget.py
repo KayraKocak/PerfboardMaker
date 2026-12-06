@@ -252,16 +252,33 @@ class ToolboxWidget(QWidget):
         super().__init__(parent)
         self.setMinimumWidth(260)
         self.setMaximumWidth(340)
+        self.setAcceptDrops(True)
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(10, 10, 10, 10)
         main_layout.setSpacing(10)
 
-        # Header Title
+        # Header Title + Part Maker button
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(6)
+
         title_lbl = QLabel("COMPONENTS TOOLBOX")
         title_lbl.setFont(QFont("Arial", 10, QFont.Weight.Bold))
         title_lbl.setStyleSheet("color: #dbdee1; letter-spacing: 0.5px;")
-        main_layout.addWidget(title_lbl)
+        header_row.addWidget(title_lbl, 1)
+
+        self.part_maker_btn = QPushButton("Part Maker")
+        self.part_maker_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.part_maker_btn.setToolTip("Open Part Maker to design a custom component")
+        self.part_maker_btn.setStyleSheet(
+            "QPushButton { background-color: #5865f2; color: #ffffff; border: none; "
+            "border-radius: 4px; padding: 4px 8px; font-size: 10px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #4752c4; }"
+        )
+        self.part_maker_btn.clicked.connect(lambda: self._launch_part_maker(""))
+        header_row.addWidget(self.part_maker_btn)
+        main_layout.addLayout(header_row)
 
         # Search filter (local instant + 2s delayed online Fritzing search)
         self.search_box = QLineEdit()
@@ -329,6 +346,19 @@ class ToolboxWidget(QWidget):
 
         self.online_section.setVisible(False)
         self.list_layout.addWidget(self.online_section)
+
+        self.btn_cant_find = QPushButton("Can't find what you are looking for?")
+        self.btn_cant_find.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_cant_find.setToolTip("Launch Part Maker to create this component yourself")
+        self.btn_cant_find.setStyleSheet(
+            "QPushButton { background-color: #2b2d31; color: #7aa2f7; border: 1px dashed #5865f2; "
+            "border-radius: 6px; padding: 8px 10px; font-size: 11px; font-weight: bold; } "
+            "QPushButton:hover { background-color: #35373c; color: #ffffff; border-style: solid; }"
+        )
+        self.btn_cant_find.setVisible(False)
+        self.btn_cant_find.clicked.connect(lambda: self._launch_part_maker(self.search_box.text().strip()))
+        self.list_layout.addWidget(self.btn_cant_find)
+
         self.list_layout.addStretch()
 
         self.cards: list[tuple[ComponentDef, ComponentCard, _CollapsibleCategory]] = []
@@ -487,9 +517,54 @@ class ToolboxWidget(QWidget):
                 self, "Import Fritzing Part", "Imported: " + ", ".join(imported)
             )
 
+    def _launch_part_maker(self, initial_query: str = ""):
+        from app.part_maker.part_maker_window import PartMakerWindow
+        win = PartMakerWindow(initial_query=initial_query, parent=self.window())
+        win.part_saved.connect(self._on_custom_part_saved)
+        self._part_maker_windows = getattr(self, "_part_maker_windows", [])
+        self._part_maker_windows.append(win)
+        win.showMaximized()
+        win.raise_()
+        win.activateWindow()
+
+    def _on_custom_part_saved(self, comp_def: FritzingComponentDef):
+        REGISTRY.register(comp_def)
+        self._populate_components()
+        self._filter_components(self.search_box.text())
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile() and url.toLocalFile().lower().endswith(".pmpart"):
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if event.mimeData().hasUrls():
+            from app.part_maker.models import import_pmpart_file
+            imported: list[str] = []
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    p = url.toLocalFile()
+                    if p.lower().endswith(".pmpart") and os.path.isfile(p):
+                        try:
+                            comp_def = import_pmpart_file(p)
+                            imported.append(comp_def.name)
+                        except Exception:
+                            pass
+            if imported:
+                self._populate_components()
+                self._filter_components(self.search_box.text())
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
+
     def _on_search_text_changed(self, query: str):
         self._filter_components(query)
         self._cancel_online_search(hide_section=True)
+        has_query = bool(query.strip())
+        self.btn_cant_find.setVisible(has_query)
         if len(query.strip()) >= 2:
             self._online_debounce.start()
 

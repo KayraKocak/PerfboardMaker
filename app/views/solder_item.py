@@ -16,6 +16,7 @@ class SolderItem(QGraphicsItem):
         self.solder_mgr = solder_mgr
         self.config = config
         self.is_solder_mode = False
+        self.force_blue_solder = False
         self.board_visible = True
         self.highlighted_traces: list[SolderTrace] = []
         self.selected_traces: list[SolderTrace] = []
@@ -99,9 +100,10 @@ class SolderItem(QGraphicsItem):
         is_bottom = (cfg.view_side == "bottom")
         is_transparent = bool(getattr(cfg, "transparent", False))
         board_hidden = not getattr(self, "board_visible", True)
+        force_blue = bool(getattr(self, "force_blue_solder", False))
 
-        # In top view: render if solder mode is ACTIVE (ghost) OR Transparent mode is ON (real back-side solder) OR board is HIDDEN
-        if not is_bottom and not self.is_solder_mode and not is_transparent and not board_hidden:
+        # In top view: render if solder mode is ACTIVE (ghost) OR Transparent mode is ON (real back-side solder) OR board is HIDDEN OR force_blue
+        if not is_bottom and not self.is_solder_mode and not is_transparent and not board_hidden and not force_blue:
             return
 
         painter.save()
@@ -129,7 +131,7 @@ class SolderItem(QGraphicsItem):
         pad_r = cfg.pad_radius_px * 0.85
         solder_stroke_w = pad_r * 1.8
 
-        if is_bottom or is_transparent or board_hidden:
+        if (is_bottom or is_transparent or board_hidden) and not force_blue:
             # --- REALISTIC SOLDER (BACK SIDE, OR THROUGH-BOARD IN TRANSPARENT FRONT VIEW, OR WHEN BOARD IS HIDDEN) ---
 
             # 0a. Glowing Net Highlight (when hovering in selection mode)

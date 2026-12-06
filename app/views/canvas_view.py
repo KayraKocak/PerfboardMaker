@@ -9,6 +9,7 @@ Includes Select (1), Solder (2), Jumper (3) modes with:
 """
 import copy
 import math
+import os
 import uuid
 from typing import Any
 from collections import deque
@@ -87,6 +88,7 @@ class CanvasView(QGraphicsView):
     cutout_selection_changed = pyqtSignal(object)   # str uid or None
     cutout_tool_synced = pyqtSignal(str)            # active cutout shape synced back to inspector
     objects_unhidden = pyqtSignal()                 # emitted when all hidden objects are unhidden
+    pmpart_imported = pyqtSignal(object)            # emitted when a .pmpart file is dropped & imported
     _clipboard_payload: dict | None = None
 
     def __init__(self, config: BoardConfig, parent=None, primary_view: "CanvasView | None" = None):
@@ -248,7 +250,8 @@ class CanvasView(QGraphicsView):
 
     def _update_solder_z(self):
         board_hidden = not self.board_item.isVisible()
-        if self.config.view_side != "bottom" and bool(getattr(self.config, "transparent", False)) and not board_hidden:
+        force_blue = bool(getattr(self.solder_item, "force_blue_solder", False))
+        if self.config.view_side != "bottom" and bool(getattr(self.config, "transparent", False)) and not board_hidden and not force_blue:
             self.solder_item.setZValue(-1)
         else:
             self.solder_item.setZValue(4)
@@ -263,6 +266,8 @@ class CanvasView(QGraphicsView):
         target.config.style = self.config.style
         target.config.transparent = bool(getattr(self.config, "transparent", False))
         target.config.transparent_components = bool(getattr(self.config, "transparent_components", False))
+        target.config.col_label_mode = getattr(self.config, "col_label_mode", "letters")
+        target.config.row_label_mode = getattr(self.config, "row_label_mode", "numbers")
         target.config.cutouts = [
             BoardCutout(
                 shape=c.shape,
@@ -308,6 +313,9 @@ class CanvasView(QGraphicsView):
         if partner is None:
             return
         partner._sync_config_to(self)
+        self.jumpers = partner.jumpers
+        self.placed_components = partner.placed_components
+        self.solder_mgr = partner.solder_mgr
 
         # Rebuild component wrappers around shared PlacedComponent objects
         self._syncing_selection = True
@@ -371,6 +379,7 @@ class CanvasView(QGraphicsView):
         self.solder_item.set_board_visible(partner.board_item.isVisible())
         self._update_solder_z()
         self.reinit_board()
+        self.solder_item.update()
 
     def _on_component_moved_live(self, instance: PlacedComponent):
         """Syncs attached off-grid jumpers and partner view position in real time while moving/rotating."""
@@ -1442,6 +1451,8 @@ class CanvasView(QGraphicsView):
         self.config.rows = b_data.get("rows", self.config.rows)
         self.config.style = b_data.get("style", self.config.style)
         self.config.pitch_px = b_data.get("pitch_px", self.config.pitch_px)
+        self.config.col_label_mode = b_data.get("col_label_mode", getattr(self.config, "col_label_mode", "letters"))
+        self.config.row_label_mode = b_data.get("row_label_mode", getattr(self.config, "row_label_mode", "numbers"))
         if self._double_view_active:
             self.config.view_side = "top"
         else:
@@ -1549,6 +1560,7 @@ class CanvasView(QGraphicsView):
         # 9. Refresh visual scene & views
         self._update_solder_z()
         self.reinit_board()
+        self.solder_item.update()
         self.selection_changed.emit(None)
         self.view_side_changed.emit(self.config.view_side)
         self._notify_partner_sync(full=True)
@@ -1596,6 +1608,76 @@ class CanvasView(QGraphicsView):
         for j_item in self.jumper_items:
             j_item.update()
         self.view_side_changed.emit(side)
+
+    def render_export_view(
+        self,
+        painter: QPainter,
+        target_rect: QRectF,
+        side: str,
+        perfboard_transparent: bool = False,
+        components_transparent: bool = False,
+        blue_solder: bool = False,
+    ) -> None:
+        """Temporarily configures view/transparency options to render a clean export snapshot, then restores state."""
+        orig_side = self.config.view_side
+        orig_trans = bool(getattr(self.config, "transparent", False))
+        orig_comp_trans = bool(getattr(self.config, "transparent_components", False))
+        orig_force_blue = bool(getattr(self.solder_item, "force_blue_solder", False))
+        orig_solder_mode = self.solder_item.is_solder_mode
+        orig_hover = (self.board_item.hovered_col, self.board_item.hovered_row)
+        orig_sel = list(self.scene.selectedItems())
+        orig_solder_sel = self._selected_solder_trace
+        orig_overlay_active = self.autoconnect_overlay.isVisible()
+
+        self._syncing_selection = True
+        try:
+            self.scene.clearSelection()
+            self.solder_item.set_selected_trace(None)
+            self._clear_net_highlight(propagate_partner=False)
+            self.board_item.hovered_col = -1
+            self.board_item.hovered_row = -1
+            self.autoconnect_overlay.setVisible(False)
+
+            self.config.view_side = side
+            self.config.transparent = bool(perfboard_transparent)
+            self.config.transparent_components = bool(components_transparent)
+            self.solder_item.force_blue_solder = bool(blue_solder) if side == "top" else False
+            self.solder_item.is_solder_mode = bool(blue_solder) if side == "top" else False
+            self._update_solder_z()
+
+            self.board_item.update()
+            self.solder_item.update()
+            for item in self.component_items:
+                item.update_position_from_grid()
+                item.refresh_geometry()
+            for j_item in self.jumper_items:
+                j_item.prepareGeometryChange()
+                j_item.update()
+
+            self.scene.render(painter, target=target_rect, source=self.board_item.boundingRect())
+        finally:
+            self.config.view_side = orig_side
+            self.config.transparent = orig_trans
+            self.config.transparent_components = orig_comp_trans
+            self.solder_item.force_blue_solder = orig_force_blue
+            self.solder_item.is_solder_mode = orig_solder_mode
+            self.board_item.hovered_col, self.board_item.hovered_row = orig_hover
+            self.autoconnect_overlay.setVisible(orig_overlay_active)
+            self._update_solder_z()
+
+            self.board_item.update()
+            self.solder_item.update()
+            for item in self.component_items:
+                item.update_position_from_grid()
+                item.refresh_geometry()
+            for j_item in self.jumper_items:
+                j_item.prepareGeometryChange()
+                j_item.update()
+
+            for it in orig_sel:
+                it.setSelected(True)
+            self.solder_item.set_selected_trace(orig_solder_sel)
+            self._syncing_selection = False
 
     def add_component(self, type_id: str, col: int, row: int, rotation: int = 0, label: str = "") -> PlacedComponent:
         REGISTRY.persist_if_remote(type_id)
@@ -2419,6 +2501,8 @@ class CanvasView(QGraphicsView):
                 record_undo=False
             )
 
+        self._notify_partner_sync(full=True)
+
     def get_optimize_board_groups(self) -> list[AutoConnectGroup]:
         """Extracts shorted component pin nets from current board continuity."""
         if self._primary_view is not None:
@@ -2462,7 +2546,10 @@ class CanvasView(QGraphicsView):
                 if j_it.scene() == self.scene:
                     self.scene.removeItem(j_it)
         self.jumper_items = kept_items
-        self.jumpers = list(preserved_jumpers)
+        self.jumpers.clear()
+        self.jumpers.extend(preserved_jumpers)
+        if self._partner_view is not None:
+            self._partner_view.jumpers = self.jumpers
         self.solder_mgr.clear()
         self.solder_item.update()
 
@@ -2509,6 +2596,7 @@ class CanvasView(QGraphicsView):
         self._sync_partner_autoconnect_overlay()
         self.autoconnect_groups_changed.emit([])
         self.autoconnect_selection_changed.emit([])
+        self._notify_partner_sync(full=True)
 
         log_action(
             "Optimize Board executed",
@@ -4000,15 +4088,26 @@ class CanvasView(QGraphicsView):
             return
         super().keyReleaseEvent(event)
 
-    # Drag and Drop from Toolbox
+    # Drag and Drop from Toolbox or external .pmpart files
+    @staticmethod
+    def _extract_pmpart_paths(mime) -> list[str]:
+        paths: list[str] = []
+        if mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    p = url.toLocalFile()
+                    if p.lower().endswith(".pmpart") and os.path.isfile(p):
+                        paths.append(p)
+        return paths
+
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat("application/x-perfboard-component"):
+        if event.mimeData().hasFormat("application/x-perfboard-component") or self._extract_pmpart_paths(event.mimeData()):
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasFormat("application/x-perfboard-component"):
+        if event.mimeData().hasFormat("application/x-perfboard-component") or self._extract_pmpart_paths(event.mimeData()):
             scene_pos = self.mapToScene(event.position().toPoint())
             col, row = self.config.board_pos_to_grid(scene_pos.x(), scene_pos.y())
             if self.config.is_valid_hole(col, row):
@@ -4028,8 +4127,26 @@ class CanvasView(QGraphicsView):
             self.add_component(type_id, col, row)
             self.board_item.set_hovered_hole(-1, -1)
             event.acceptProposedAction()
-        else:
-            super().dropEvent(event)
+            return
+
+        pm_paths = self._extract_pmpart_paths(event.mimeData())
+        if pm_paths:
+            from app.part_maker.models import import_pmpart_file
+            scene_pos = self.mapToScene(event.position().toPoint())
+            col, row = self.config.board_pos_to_grid(scene_pos.x(), scene_pos.y())
+            for p in pm_paths:
+                try:
+                    comp_def = import_pmpart_file(p)
+                    self.pmpart_imported.emit(comp_def)
+                    if self.config.is_valid_hole(col, row):
+                        self.add_component(comp_def.type_id, col, row)
+                except Exception:
+                    pass
+            self.board_item.set_hovered_hole(-1, -1)
+            event.acceptProposedAction()
+            return
+
+        super().dropEvent(event)
 
     def zoom_to_fit(self):
         margin = 40

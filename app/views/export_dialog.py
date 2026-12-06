@@ -92,6 +92,69 @@ class ExportImageDialog(QDialog):
 
         layout.addWidget(fmt_group)
 
+        # --- Export Settings (Views & Render Options) ---
+        view_group = QGroupBox("Export Settings")
+        view_layout = QVBoxLayout(view_group)
+        view_layout.setSpacing(8)
+
+        # 3-Option Cycling Toggle Switch
+        self._view_modes = [
+            ("both", "Export Front & Back Views"),
+            ("front", "Export Front View"),
+            ("back", "Export Back View"),
+        ]
+        self._view_mode_idx = 0
+
+        self.btn_view_cycle = QPushButton()
+        self.btn_view_cycle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_view_cycle.setToolTip("Click to cycle between Front & Back, Front Only, and Back Only")
+        self.btn_view_cycle.setStyleSheet("""
+            QPushButton {
+                background-color: #2b2d31;
+                color: #f2f3f5;
+                border: 1px solid #5865f2;
+                border-radius: 6px;
+                padding: 8px 12px;
+                font-weight: bold;
+                text-align: left;
+            }
+            QPushButton:hover {
+                background-color: #35373c;
+                border-color: #7983f5;
+            }
+        """)
+        self.btn_view_cycle.clicked.connect(self._cycle_view_mode)
+        view_layout.addWidget(self.btn_view_cycle)
+
+        # Front View & Back View option groups side-by-side
+        sides_row = QHBoxLayout()
+        sides_row.setSpacing(10)
+
+        self.front_group = QGroupBox("Front View")
+        front_layout = QVBoxLayout(self.front_group)
+        self.chk_front_board_trans = QCheckBox("Perfboard Transparent")
+        self.chk_front_comp_trans = QCheckBox("Components Transparent")
+        self.chk_front_blue_solder = QCheckBox("Blue Solder")
+        self.chk_front_blue_solder.setToolTip("Renders solder traces in blue ghost style on the front view.")
+        front_layout.addWidget(self.chk_front_board_trans)
+        front_layout.addWidget(self.chk_front_comp_trans)
+        front_layout.addWidget(self.chk_front_blue_solder)
+        front_layout.addStretch()
+
+        self.back_group = QGroupBox("Back View")
+        back_layout = QVBoxLayout(self.back_group)
+        self.chk_back_board_trans = QCheckBox("Perfboard Transparent")
+        self.chk_back_comp_trans = QCheckBox("Components Transparent")
+        back_layout.addWidget(self.chk_back_board_trans)
+        back_layout.addWidget(self.chk_back_comp_trans)
+        back_layout.addStretch()
+
+        sides_row.addWidget(self.front_group, 1)
+        sides_row.addWidget(self.back_group, 1)
+        view_layout.addLayout(sides_row)
+
+        layout.addWidget(view_group)
+
         # --- Buttons ---
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -111,6 +174,18 @@ class ExportImageDialog(QDialog):
 
         self._apply_scale_preset(1)
         self._on_format_changed()
+        self._update_view_mode_ui()
+
+    def _cycle_view_mode(self):
+        self._view_mode_idx = (self._view_mode_idx + 1) % len(self._view_modes)
+        self._update_view_mode_ui()
+
+    def _update_view_mode_ui(self):
+        mode_key, label = self._view_modes[self._view_mode_idx]
+        dots = "  ".join("●" if i == self._view_mode_idx else "○" for i in range(len(self._view_modes)))
+        self.btn_view_cycle.setText(f"[{dots}]   {label}   (Click to switch)")
+        self.front_group.setEnabled(mode_key in ("both", "front"))
+        self.back_group.setEnabled(mode_key in ("both", "back"))
 
     def _apply_scale_preset(self, index: int):
         factors = {0: 1, 1: 2, 2: 3, 3: 4}
@@ -174,10 +249,17 @@ class ExportImageDialog(QDialog):
         """Returns the chosen export settings dictionary."""
         bg_idx = self.combo_bg.currentIndex()
         bg_mode = ("dark", "white", "transparent")[bg_idx]
+        view_mode = self._view_modes[self._view_mode_idx][0]
         return {
             "width": self.spin_width.value(),
             "height": self.spin_height.value(),
             "format": self.combo_format.currentText(),
             "quality": self.spin_quality.value(),
             "background": bg_mode,
+            "view_mode": view_mode,
+            "front_perfboard_transparent": self.chk_front_board_trans.isChecked(),
+            "front_components_transparent": self.chk_front_comp_trans.isChecked(),
+            "front_blue_solder": self.chk_front_blue_solder.isChecked(),
+            "back_perfboard_transparent": self.chk_back_board_trans.isChecked(),
+            "back_components_transparent": self.chk_back_comp_trans.isChecked(),
         }

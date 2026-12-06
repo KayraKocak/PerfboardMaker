@@ -232,10 +232,10 @@ class L298NDef(ComponentDef):
 class Mini360Def(ComponentDef):
     def __init__(self):
         pins = [
-            PinDef(name="IN+", grid_x=0, grid_y=0, description="Input + (4.75–23V)", pin_type="power"),
-            PinDef(name="IN-", grid_x=0, grid_y=3, description="Input Ground", pin_type="ground"),
-            PinDef(name="OUT+", grid_x=5, grid_y=0, description="Regulated Output +", pin_type="power"),
-            PinDef(name="OUT-", grid_x=5, grid_y=3, description="Output Ground", pin_type="ground"),
+            PinDef(name="IN+", grid_x=0, grid_y=3, description="Input + (4.75–23V)", pin_type="power"),
+            PinDef(name="IN-", grid_x=0, grid_y=0, description="Input Ground", pin_type="ground"),
+            PinDef(name="OUT+", grid_x=5, grid_y=3, description="Regulated Output +", pin_type="power"),
+            PinDef(name="OUT-", grid_x=5, grid_y=0, description="Output Ground", pin_type="ground"),
         ]
         super().__init__(
             type_id="mini360",

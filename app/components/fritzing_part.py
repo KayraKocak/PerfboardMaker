@@ -183,7 +183,8 @@ def save_downloaded_part(
         sf.write(comp_def.svg_bytes)
 
     comp_def.is_remote_preview = False
-    comp_def.category = "Downloaded (Fritzing)"
+    if comp_def.source_info.get("source_name") != "Part Maker":
+        comp_def.category = "Downloaded (Fritzing)"
     meta = comp_def.to_metadata_dict()
     meta["svg_file"] = svg_filename
 
@@ -262,8 +263,7 @@ def load_downloaded_parts(source_dir: str = DOWNLOADED_PARTS_DIR) -> list[Fritzi
                 )
                 for p in meta.get("pins", [])
             ]
-            if not pins:
-                continue
+            is_part_maker = meta.get("source_info", {}).get("source_name") == "Part Maker"
             off_grid_pins = [
                 OffGridPinDef(
                     name=str(op["name"]),
@@ -274,6 +274,8 @@ def load_downloaded_parts(source_dir: str = DOWNLOADED_PARTS_DIR) -> list[Fritzi
                 )
                 for op in meta.get("off_grid_pins", [])
             ]
+            if not pins and not (is_part_maker and (off_grid_pins or True)):
+                continue
             comp = FritzingComponentDef(
                 type_id=str(meta["type_id"]),
                 name=str(meta["name"]),
