@@ -26,7 +26,7 @@ A desktop 2D orthogonal electronic CAD application for designing, routing, and p
   - Quick-pick wire colors in both the Viewport Toolbar and Inspector.
 - **AutoConnect Router Mode (`4`)**:
   - Select pins, solder traces, or jumper ends (`Shift + Click` for multi-select), group nets with **`Ctrl+G`** (`Ctrl+Shift+G` to ungroup), and press **`Enter`** (or click **Connect**) to route all nets simultaneously without shorts or intersections.
-  - **Native C++ Acceleration**: Powered by `app/native/router_core.dll` with seamless Python fallback.
+  - **Native C++ Acceleration**: Powered by `app/native/router_core.dll` on Windows and `router_core.so` / `router_core.dylib` on Linux/macOS (auto-built on startup if `g++`/`clang++` is installed, or manually via `bash app/native/build_native.sh`), with seamless Python fallback.
   - **Optimize Board**: Automatically traces electrical continuity across all placed component pins, groups connected nets, clears existing traces/jumpers, and re-routes the entire board cleanly.
   - **Cost Weight Presets & Live Tuning**: Adjust routing weights (*Solder Move*, *Solder Turn*, *Jumper Start*, *Jumper Move*, *Jumper Turn*, *Jumper Cross*) in real time, switch between **`Balanced`**, **`More jumper`**, and **`More solder`**, or save custom presets.
 

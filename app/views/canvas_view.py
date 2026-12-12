@@ -8,16 +8,18 @@ Includes Select (1), Solder (2), Jumper (3) modes with:
 - Shift+Click bend points insertion and dragging
 """
 import copy
+import ctypes
 import math
 import os
+import threading
 import uuid
 from typing import Any
 from collections import deque
-from PyQt6.QtWidgets import QGraphicsView, QGraphicsScene, QGraphicsItem
+from PyQt6.QtWidgets import QApplication, QGraphicsView, QGraphicsScene, QGraphicsItem
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QWheelEvent, QMouseEvent, QKeyEvent, QTransform, QKeySequence, QCursor
 )
-from PyQt6.QtCore import Qt, QPointF, pyqtSignal, QRectF
+from PyQt6.QtCore import Qt, QPointF, pyqtSignal, QRectF, QTimer, QEventLoop
 from app.models.board import BoardConfig, BoardCutout, col_index_to_name
 from app.models.placed_component import PlacedComponent
 from app.models.solder import SolderManager, SolderTrace, ConnectedPinInfo, SelectedSolderPath
@@ -89,6 +91,9 @@ class CanvasView(QGraphicsView):
     cutout_tool_synced = pyqtSignal(str)            # active cutout shape synced back to inspector
     objects_unhidden = pyqtSignal()                 # emitted when all hidden objects are unhidden
     pmpart_imported = pyqtSignal(object)            # emitted when a .pmpart file is dropped & imported
+    routing_progress_started = pyqtSignal()
+    routing_progress_updated = pyqtSignal(int, int) # tried, total
+    routing_progress_finished = pyqtSignal()
     _clipboard_payload: dict | None = None
 
     def __init__(self, config: BoardConfig, parent=None, primary_view: "CanvasView | None" = None):
@@ -2339,6 +2344,63 @@ class CanvasView(QGraphicsView):
         self._sync_partner_autoconnect_overlay()
         self.autoconnect_groups_changed.emit([])
 
+    def _run_with_progress(self, fn) -> dict[str, Any]:
+        """Runs a routing function on a worker thread while polling progress for the UI."""
+        progress_arr = (ctypes.c_int32 * 2)(0, 0)
+        app = QApplication.instance()
+        if app is None or getattr(self, "_routing_in_progress", False):
+            return fn(progress_arr)
+
+        self._routing_in_progress = True
+        self.routing_progress_started.emit()
+        result_box: dict[str, Any] = {}
+        error_box: list[BaseException] = []
+
+        def _worker():
+            try:
+                result_box["res"] = fn(progress_arr)
+            except BaseException as exc:
+                error_box.append(exc)
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+
+        loop = QEventLoop()
+        last_vals = (-1, -1)
+
+        def _poll():
+            nonlocal last_vals
+            tried = int(progress_arr[0])
+            total = int(progress_arr[1])
+            if (tried, total) != last_vals:
+                last_vals = (tried, total)
+                self.routing_progress_updated.emit(tried, total)
+            if not t.is_alive():
+                timer.stop()
+                loop.quit()
+
+        timer = QTimer()
+        timer.setInterval(30)
+        timer.timeout.connect(_poll)
+        timer.start()
+
+        try:
+            if t.is_alive():
+                loop.exec()
+            t.join()
+            tried = int(progress_arr[0])
+            total = int(progress_arr[1])
+            if (tried, total) != last_vals:
+                self.routing_progress_updated.emit(tried, total)
+        finally:
+            timer.stop()
+            self._routing_in_progress = False
+            self.routing_progress_finished.emit()
+
+        if error_box:
+            raise error_box[0]
+        return result_box["res"]
+
     def perform_autoconnect(
         self,
         targets: list[AutoConnectTarget] | None = None,
@@ -2380,14 +2442,17 @@ class CanvasView(QGraphicsView):
                         self.autoconnect_completed.emit(res)
                     return res
 
-            res = connect_multiple_groups(
-                groups=active_groups,
-                config=self.config,
-                solder_mgr=self.solder_mgr,
-                jumpers=self.jumpers,
-                components=self.placed_components,
-                registry=REGISTRY,
-                settings=self.autoconnect_settings
+            res = self._run_with_progress(
+                lambda prog: connect_multiple_groups(
+                    groups=active_groups,
+                    config=self.config,
+                    solder_mgr=self.solder_mgr,
+                    jumpers=self.jumpers,
+                    components=self.placed_components,
+                    registry=REGISTRY,
+                    settings=self.autoconnect_settings,
+                    progress_state=prog,
+                )
             )
 
             if not res["success"]:
@@ -2438,14 +2503,17 @@ class CanvasView(QGraphicsView):
                 self.autoconnect_completed.emit(res)
             return res
 
-        res = connect_targets(
-            targets=targets,
-            config=self.config,
-            solder_mgr=self.solder_mgr,
-            jumpers=self.jumpers,
-            components=self.placed_components,
-            registry=REGISTRY,
-            settings=self.autoconnect_settings
+        res = self._run_with_progress(
+            lambda prog: connect_targets(
+                targets=targets,
+                config=self.config,
+                solder_mgr=self.solder_mgr,
+                jumpers=self.jumpers,
+                components=self.placed_components,
+                registry=REGISTRY,
+                settings=self.autoconnect_settings,
+                progress_state=prog,
+            )
         )
 
         if not res["success"]:
@@ -2555,14 +2623,17 @@ class CanvasView(QGraphicsView):
 
         cleared_base_state = self.serialize_state()
 
-        res = connect_multiple_groups(
-            groups=groups,
-            config=self.config,
-            solder_mgr=self.solder_mgr,
-            jumpers=self.jumpers,
-            components=self.placed_components,
-            registry=REGISTRY,
-            settings=self.autoconnect_settings,
+        res = self._run_with_progress(
+            lambda prog: connect_multiple_groups(
+                groups=groups,
+                config=self.config,
+                solder_mgr=self.solder_mgr,
+                jumpers=self.jumpers,
+                components=self.placed_components,
+                registry=REGISTRY,
+                settings=self.autoconnect_settings,
+                progress_state=prog,
+            )
         )
 
         if not res["success"]:
@@ -2641,24 +2712,30 @@ class CanvasView(QGraphicsView):
             self._suppress_invalidation = False
 
         if groups:
-            res = connect_multiple_groups(
-                groups=groups,
-                config=self.config,
-                solder_mgr=self.solder_mgr,
-                jumpers=self.jumpers,
-                components=self.placed_components,
-                registry=REGISTRY,
-                settings=self.autoconnect_settings
+            res = self._run_with_progress(
+                lambda prog: connect_multiple_groups(
+                    groups=groups,
+                    config=self.config,
+                    solder_mgr=self.solder_mgr,
+                    jumpers=self.jumpers,
+                    components=self.placed_components,
+                    registry=REGISTRY,
+                    settings=self.autoconnect_settings,
+                    progress_state=prog,
+                )
             )
         else:
-            res = connect_targets(
-                targets=targets,
-                config=self.config,
-                solder_mgr=self.solder_mgr,
-                jumpers=self.jumpers,
-                components=self.placed_components,
-                registry=REGISTRY,
-                settings=self.autoconnect_settings
+            res = self._run_with_progress(
+                lambda prog: connect_targets(
+                    targets=targets,
+                    config=self.config,
+                    solder_mgr=self.solder_mgr,
+                    jumpers=self.jumpers,
+                    components=self.placed_components,
+                    registry=REGISTRY,
+                    settings=self.autoconnect_settings,
+                    progress_state=prog,
+                )
             )
 
         if not res["success"]:

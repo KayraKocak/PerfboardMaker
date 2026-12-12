@@ -66,6 +66,7 @@ struct Settings {
     int64_t cost_jumper_move = 2;
     int64_t cost_jumper_turn = 30;
     int64_t cost_jumper_cross = 100;
+    bool allow_multiple_jumpers_per_hole = false;
 };
 
 struct PQNode {
@@ -390,6 +391,7 @@ struct SolverWorkspace {
     std::vector<uint8_t> start_grid;
     std::vector<uint8_t> goal_grid;
     std::vector<uint8_t> near_goal_grid;
+    std::vector<uint8_t> j_end_grid;
 
     std::vector<int64_t> g_solder;
     std::vector<int32_t> parent_solder;
@@ -422,6 +424,7 @@ struct SolverWorkspace {
         start_grid.resize(N);
         goal_grid.resize(N);
         near_goal_grid.resize(N);
+        j_end_grid.resize(N);
         g_solder.resize(N * 5);
         parent_solder.resize(N * 5);
         g_orth.resize(N * 4);
@@ -669,7 +672,7 @@ struct SolverWorkspace {
 
         term_pq_buf.clear();
         for (int32_t h : group_holes) {
-            if (!pin_grid[h] && !obs_grid[h]) {
+            if (!pin_grid[h] && !obs_grid[h] && !j_end_grid[h]) {
                 best_term_cost[h] = 0;
                 best_term_state[h] = -2; // zero solder
             }
@@ -714,7 +717,7 @@ struct SolverWorkspace {
                     term_pq_buf.push_back({new_g, top.steps + 1, nst});
                     std::push_heap(term_pq_buf.begin(), term_pq_buf.end(), std::greater<TermPQNode>());
 
-                    if (!pin_grid[nidx] && new_g < best_term_cost[nidx]) {
+                    if (!pin_grid[nidx] && !j_end_grid[nidx] && new_g < best_term_cost[nidx]) {
                         best_term_cost[nidx] = new_g;
                         best_term_state[nidx] = nst;
                     }
@@ -962,7 +965,7 @@ struct SolverWorkspace {
         std::vector<int32_t> fixed_goal_landings;
         std::vector<int32_t> near_goal_slot(N, -1);
         for (int32_t idx = 0; idx < N; ++idx) {
-            if (dist_goal[idx] <= 1 && !pin_grid[idx] && !obs_grid[idx]) {
+            if (dist_goal[idx] <= 1 && !pin_grid[idx] && !obs_grid[idx] && !j_end_grid[idx]) {
                 near_goal_grid[idx] = 1;
                 near_goal_slot[idx] = static_cast<int32_t>(fixed_goal_landings.size());
                 fixed_goal_landings.push_back(idx);
@@ -970,7 +973,7 @@ struct SolverWorkspace {
         }
         if (fixed_goal_landings.size() < 2) {
             for (int32_t idx = 0; idx < N; ++idx) {
-                if (dist_goal[idx] == 2 && !pin_grid[idx] && !obs_grid[idx]) {
+                if (dist_goal[idx] == 2 && !pin_grid[idx] && !obs_grid[idx] && !j_end_grid[idx]) {
                     near_goal_grid[idx] = 1;
                     near_goal_slot[idx] = static_cast<int32_t>(fixed_goal_landings.size());
                     fixed_goal_landings.push_back(idx);
@@ -1147,7 +1150,23 @@ struct SolverWorkspace {
             }
 
             // 2. Jumper Hop along top layer
-            if (!pin_grid[idx] && j_used < max_jumpers) {
+            if (!pin_grid[idx] && !j_end_grid[idx] && j_used < max_jumpers) {
+                auto is_hole_used_in_path = [&](int32_t h_idx) -> bool {
+                    if (settings.allow_multiple_jumpers_per_hole || j_used == 0) return false;
+                    int32_t tr = top.state;
+                    while (tr != -1 && hyb_act_type[tr] != 0) {
+                        if (hyb_act_type[tr] == 2) {
+                            const auto& pjd = rec_jumpers[hyb_act_data[tr]];
+                            if (pjd.start.y * cols + pjd.start.x == h_idx || pjd.end.y * cols + pjd.end.x == h_idx) {
+                                return true;
+                            }
+                        }
+                        tr = hyb_prev_state[tr];
+                    }
+                    return false;
+                };
+                if (is_hole_used_in_path(idx)) continue;
+
                 int64_t j_mult = existing_j_count + j_used + 1;
                 int64_t j_start_cost = j_mult * settings.cost_jumper_start;
                 if (top.g + j_start_cost >= best_cost) continue;
@@ -1167,7 +1186,7 @@ struct SolverWorkspace {
                         if (obs_grid[nidx] || pin_grid[nidx]) {
                             hit_obs = true;
                         } else if (hit_obs) {
-                            landings.push_back(nidx);
+                            if (!j_end_grid[nidx]) landings.push_back(nidx);
                             break;
                         }
                     }
@@ -1180,7 +1199,7 @@ struct SolverWorkspace {
                     int32_t nr = r + off.dy;
                     if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
                     int32_t nidx = nr * cols + nc;
-                    if (!obs_grid[nidx] && !pin_grid[nidx] && dist_goal[nidx] < cur_d) {
+                    if (!obs_grid[nidx] && !pin_grid[nidx] && !j_end_grid[nidx] && dist_goal[nidx] < cur_d) {
                         landings.push_back(nidx);
                     }
                 }
@@ -1191,7 +1210,7 @@ struct SolverWorkspace {
 
                 Pt p_from{c, r};
                 for (int32_t lidx : landings) {
-                    if (lidx == idx) continue;
+                    if (lidx == idx || is_hole_used_in_path(lidx)) continue;
                     Pt p_to{lidx % cols, lidx / cols};
 
                     int32_t dx = std::abs(p_to.x - c);
@@ -1382,6 +1401,17 @@ struct SolverWorkspace {
             MultiHopResult best_m_res;
 
             // Precompute terminals per subgroup when needed
+            std::fill(j_end_grid.begin(), j_end_grid.end(), 0);
+            if (!settings.allow_multiple_jumpers_per_hole) {
+                for (const auto& j : active_jumpers) {
+                    if (j.start.x >= 0 && j.start.x < cols && j.start.y >= 0 && j.start.y < rows) {
+                        j_end_grid[j.start.y * cols + j.start.x] = 1;
+                    }
+                    if (j.end.x >= 0 && j.end.x < cols && j.end.y >= 0 && j.end.y < rows) {
+                        j_end_grid[j.end.y * cols + j.end.x] = 1;
+                    }
+                }
+            }
             std::vector<std::vector<Terminal>> cached_terms(merged.size());
             std::vector<uint8_t> has_terms(merged.size(), 0);
 
@@ -2033,14 +2063,15 @@ RC_EXPORT void rc_free_buffer(int32_t* ptr) {
     std::free(ptr);
 }
 
-RC_EXPORT int32_t* rc_solve_multi(
+static int32_t* rc_solve_multi_impl(
     int32_t cols, int32_t rows,
-    const int64_t* settings_arr,      // 6 int64s
+    const int64_t* settings_arr,      // 7 int64s
     const int32_t* base_obs_holes, int32_t n_base_obs,
     const int32_t* pin_holes, int32_t n_pins,
     const int32_t* existing_j_data, int32_t n_existing_j,
     const int32_t* groups_data, int32_t n_groups,
-    int32_t* out_len
+    int32_t* out_len,
+    int32_t* progress_arr
 ) {
     Settings settings;
     settings.cost_solder_move = settings_arr[0];
@@ -2049,6 +2080,7 @@ RC_EXPORT int32_t* rc_solve_multi(
     settings.cost_jumper_move = settings_arr[3];
     settings.cost_jumper_turn = settings_arr[4];
     settings.cost_jumper_cross = settings_arr[5];
+    settings.allow_multiple_jumpers_per_hole = (settings_arr[6] != 0);
 
     int32_t N = cols * rows;
     std::vector<uint8_t> base_obs(N, 0);
@@ -2100,6 +2132,10 @@ RC_EXPORT int32_t* rc_solve_multi(
 
     // Execute across worker threads
     int32_t num_tasks = static_cast<int32_t>(orderings.size());
+    if (progress_arr) {
+        progress_arr[0] = 0;
+        progress_arr[1] = num_tasks;
+    }
     int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
     if (hw <= 0) hw = 4;
     int32_t num_threads = std::min(hw, num_tasks);
@@ -2108,6 +2144,7 @@ RC_EXPORT int32_t* rc_solve_multi(
     std::vector<FullSolution> thread_best(num_threads);
     std::atomic<int64_t> global_best_cost{INF_COST};
     std::atomic<int32_t> win_count{0};
+    std::atomic<int32_t> tried_count{0};
 
     auto worker_fn = [&](int32_t tid, bool protect_exits) {
         SolverWorkspace ws;
@@ -2120,6 +2157,10 @@ RC_EXPORT int32_t* rc_solve_multi(
                 base_obs.data(), pin_grid.data(), init_jumpers, settings, protect_exits,
                 global_best_cost, win_count
             );
+            if (progress_arr) {
+                int32_t done = tried_count.fetch_add(1, std::memory_order_relaxed) + 1;
+                progress_arr[0] = done;
+            }
             if (sol.success && sol.total_cost < best.total_cost) {
                 best = std::move(sol);
             }
@@ -2152,6 +2193,9 @@ RC_EXPORT int32_t* rc_solve_multi(
         }
         global_best_cost.store(INF_COST, std::memory_order_relaxed);
         win_count.store(0, std::memory_order_relaxed);
+        if (progress_arr) {
+            progress_arr[1] = num_tasks * 2;
+        }
         auto fallback_fn = [&](int32_t tid) {
             SolverWorkspace ws;
             ws.init(cols, rows);
@@ -2163,6 +2207,10 @@ RC_EXPORT int32_t* rc_solve_multi(
                     base_obs.data(), pin_grid.data(), init_jumpers, settings, false,
                     global_best_cost, win_count
                 );
+                if (progress_arr) {
+                    int32_t done = tried_count.fetch_add(1, std::memory_order_relaxed) + 1;
+                    progress_arr[0] = done;
+                }
                 if (sol.success && sol.total_cost < best.total_cost) {
                     best = std::move(sol);
                 }
@@ -2198,5 +2246,42 @@ RC_EXPORT int32_t* rc_solve_multi(
         }
     }
 
+    if (progress_arr) {
+        progress_arr[0] = progress_arr[1];
+    }
+
     return serialize_solution(overall_best, out_len);
+}
+
+RC_EXPORT int32_t* rc_solve_multi(
+    int32_t cols, int32_t rows,
+    const int64_t* settings_arr,
+    const int32_t* base_obs_holes, int32_t n_base_obs,
+    const int32_t* pin_holes, int32_t n_pins,
+    const int32_t* existing_j_data, int32_t n_existing_j,
+    const int32_t* groups_data, int32_t n_groups,
+    int32_t* out_len
+) {
+    return rc_solve_multi_impl(
+        cols, rows, settings_arr, base_obs_holes, n_base_obs,
+        pin_holes, n_pins, existing_j_data, n_existing_j,
+        groups_data, n_groups, out_len, nullptr
+    );
+}
+
+RC_EXPORT int32_t* rc_solve_multi_with_progress(
+    int32_t cols, int32_t rows,
+    const int64_t* settings_arr,
+    const int32_t* base_obs_holes, int32_t n_base_obs,
+    const int32_t* pin_holes, int32_t n_pins,
+    const int32_t* existing_j_data, int32_t n_existing_j,
+    const int32_t* groups_data, int32_t n_groups,
+    int32_t* out_len,
+    int32_t* progress_arr
+) {
+    return rc_solve_multi_impl(
+        cols, rows, settings_arr, base_obs_holes, n_base_obs,
+        pin_holes, n_pins, existing_j_data, n_existing_j,
+        groups_data, n_groups, out_len, progress_arr
+    );
 }

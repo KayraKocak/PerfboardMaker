@@ -31,6 +31,7 @@ class AutoConnectSettings:
     cost_jumper_move: int = 2    # Extending jumper wire per hole
     cost_jumper_turn: int = 30   # Bending a jumper wire 90 degrees
     cost_jumper_cross: int = 100 # Jumpers crossing each other
+    allow_multiple_jumpers_per_hole: bool = False
 
     def copy(self) -> "AutoConnectSettings":
         return AutoConnectSettings(
@@ -40,6 +41,7 @@ class AutoConnectSettings:
             cost_jumper_move=self.cost_jumper_move,
             cost_jumper_turn=self.cost_jumper_turn,
             cost_jumper_cross=self.cost_jumper_cross,
+            allow_multiple_jumpers_per_hole=self.allow_multiple_jumpers_per_hole,
         )
 
 
@@ -409,13 +411,35 @@ def count_jumper_crossings(
     return int(total_cost)
 
 
+def get_jumper_end_holes(existing_jumpers: list[Any]) -> set[tuple[int, int]]:
+    """Returns all perfboard holes currently occupied by any jumper wire endpoint."""
+    holes: set[tuple[int, int]] = set()
+    for j in existing_jumpers:
+        if isinstance(j, dict):
+            s = j.get("start")
+            e = j.get("end")
+            if s is not None:
+                holes.add((int(s[0]), int(s[1])))
+            if e is not None:
+                holes.add((int(e[0]), int(e[1])))
+        else:
+            s = j.start_hole()
+            e = j.end_hole()
+            if s is not None:
+                holes.add(s)
+            if e is not None:
+                holes.add(e)
+    return holes
+
+
 def get_jumper_terminals_for_group(
     group: set[tuple[int, int]],
     all_pin_holes: set[tuple[int, int]],
     obstacle_holes: set[tuple[int, int]],
     config: BoardConfig,
     settings: AutoConnectSettings,
-    max_solder_depth: int = 6
+    max_solder_depth: int = 6,
+    blocked_jumper_holes: set[tuple[int, int]] | None = None,
 ) -> list[tuple[tuple[int, int], list[tuple[tuple[int, int], tuple[int, int]]], int]]:
     """
     Returns candidate holes where a jumper can attach to connect with this group:
@@ -434,7 +458,7 @@ def get_jumper_terminals_for_group(
 
     # 1. Zero-solder terminals: holes already in group that have no pin and are not obstacles
     for h in group:
-        if h not in all_pin_holes and h not in obstacle_holes:
+        if h not in all_pin_holes and h not in obstacle_holes and (not blocked_jumper_holes or h not in blocked_jumper_holes):
             if h not in seen_terminal_holes:
                 seen_terminal_holes.add(h)
                 terminals.append((h, [], 0))
@@ -480,7 +504,7 @@ def get_jumper_terminals_for_group(
                 heapq.heappush(pq, (new_g, steps + 1, nc, nr, new_d))
 
                 # Jumpers cannot start on a component pin; only vacant holes are valid jumper terminals
-                if (nc, nr) not in all_pin_holes:
+                if (nc, nr) not in all_pin_holes and (not blocked_jumper_holes or (nc, nr) not in blocked_jumper_holes):
                     if (nc, nr) not in best_terminal_segs or new_g < best_terminal_segs[(nc, nr)][1]:
                         # Reconstruct solder path segments
                         path = []
@@ -841,17 +865,18 @@ def route_multi_hop_hybrid(
         return (0, [], [])
 
     existing_j_count = len(existing_jumpers)
+    blocked_jumper_holes = set() if settings.allow_multiple_jumpers_per_hole else get_jumper_end_holes(existing_jumpers)
     DIRS = [(1, 0), (0, 1), (-1, 0), (0, -1)]
 
     def get_jumper_landings(c: int, r: int) -> set[tuple[int, int]]:
         landings = set()
         # 1. Hops directly to/near goal holes
         for gc, gr in goal_holes:
-            if (gc, gr) not in all_pin_holes and (gc, gr) not in obstacle_holes:
+            if (gc, gr) not in all_pin_holes and (gc, gr) not in obstacle_holes and (gc, gr) not in blocked_jumper_holes:
                 landings.add((gc, gr))
             for dc, dr in DIRS:
                 adj = (gc + dc, gr + dr)
-                if config.is_valid_hole(*adj) and adj not in all_pin_holes and adj not in obstacle_holes:
+                if config.is_valid_hole(*adj) and adj not in all_pin_holes and adj not in obstacle_holes and adj not in blocked_jumper_holes:
                     landings.add(adj)
 
         # 2. Obstacle-clearing hops along cardinal directions
@@ -864,7 +889,7 @@ def route_multi_hop_hybrid(
                 if (nc, nr) in obstacle_holes or (nc, nr) in all_pin_holes:
                     hit_obstacle = True
                 elif hit_obstacle:
-                    if (nc, nr) not in all_pin_holes and (nc, nr) not in obstacle_holes:
+                    if (nc, nr) not in all_pin_holes and (nc, nr) not in obstacle_holes and (nc, nr) not in blocked_jumper_holes:
                         landings.add((nc, nr))
                     break
 
@@ -875,13 +900,24 @@ def route_multi_hop_hybrid(
                     continue
                 if math.hypot(dx, dy) <= 5.0:
                     nc, nr = c + dx, r + dy
-                    if config.is_valid_hole(nc, nr) and (nc, nr) not in obstacle_holes and (nc, nr) not in all_pin_holes:
+                    if config.is_valid_hole(nc, nr) and (nc, nr) not in obstacle_holes and (nc, nr) not in all_pin_holes and (nc, nr) not in blocked_jumper_holes:
                         min_curr = min(abs(c - gc) + abs(r - gr) for gc, gr in goal_holes)
                         min_nxt = min(abs(nc - gc) + abs(nr - gr) for gc, gr in goal_holes)
                         if min_nxt < min_curr:
                             landings.add((nc, nr))
 
         return landings
+
+    def _path_jumper_holes(state: tuple[int, int, int, int]) -> set[tuple[int, int]]:
+        used: set[tuple[int, int]] = set()
+        track = state
+        while track in came_from:
+            act_type, prev_st, data = came_from[track]
+            if act_type == "jumper":
+                used.add(data["start"])
+                used.add(data["end"])
+            track = prev_st
+        return used
 
     # Priority queue: (f_score, g_cost, c, r, dir_idx, j_used)
     pq: list[tuple[int, int, int, int, int, int]] = []
@@ -936,14 +972,17 @@ def route_multi_hop_hybrid(
                 heapq.heappush(pq, (new_g + hybrid_h(nc, nr, j_used), new_g, nc, nr, nd, j_used))
 
         # 2. Jumper Hop: launch a jumper wire on top layer
-        if (c, r) not in all_pin_holes and j_used < max_jumpers:
+        if (c, r) not in all_pin_holes and (c, r) not in blocked_jumper_holes and j_used < max_jumpers:
+            path_j_holes = _path_jumper_holes(curr) if (not settings.allow_multiple_jumpers_per_hole and j_used > 0) else set()
+            if (c, r) in path_j_holes:
+                continue
             # Jumper start cost multiplier increases by one for every jumper added!
             j_multiplier = existing_j_count + j_used + 1
             j_start_cost = j_multiplier * settings.cost_jumper_start
 
             landings = get_jumper_landings(c, r)
             for jc, jr in landings:
-                if (jc, jr) == (c, r):
+                if (jc, jr) == (c, r) or (jc, jr) in path_j_holes:
                     continue
 
                 dx = abs(jc - c)
@@ -1083,8 +1122,13 @@ def route_single_group_internal(
                 s_cost, s_path = route_solder_path(g1, g2, obstacles, config, settings)
 
                 # 2. Try 1-Jumper Hybrid Path
-                t1 = get_jumper_terminals_for_group(g1, all_pin_holes, obstacles, config, settings)
-                t2 = get_jumper_terminals_for_group(g2, all_pin_holes, obstacles, config, settings)
+                blocked_j_holes = set() if settings.allow_multiple_jumpers_per_hole else get_jumper_end_holes(active_jumpers_for_crossings)
+                t1 = get_jumper_terminals_for_group(
+                    g1, all_pin_holes, obstacles, config, settings, blocked_jumper_holes=blocked_j_holes
+                )
+                t2 = get_jumper_terminals_for_group(
+                    g2, all_pin_holes, obstacles, config, settings, blocked_jumper_holes=blocked_j_holes
+                )
                 j_cost, j_start, j_goal, j_bends, j_extra_solder = route_jumper(
                     t1, t2, obstacles, active_jumpers_for_crossings, all_pin_holes, config, settings
                 )
@@ -1193,7 +1237,8 @@ def connect_targets(
     components: list[PlacedComponent],
     registry: Any,
     settings: AutoConnectSettings,
-    color: str = "#00e6ff"
+    color: str = "#00e6ff",
+    progress_state: Any = None,
 ) -> dict[str, Any]:
     """
     Connects all selected targets into a single conductive net with minimal cost.
@@ -1228,7 +1273,8 @@ def connect_targets(
     if is_native_available():
         single_grp = AutoConnectGroup(id=0, color=color, targets=targets)
         native_res = solve_groups_native(
-            config.cols, config.rows, settings, obstacles, all_pin_holes, active_jumpers_for_crossings, [single_grp]
+            config.cols, config.rows, settings, obstacles, all_pin_holes, active_jumpers_for_crossings, [single_grp],
+            progress_arr=progress_state,
         )
         if native_res is not None:
             if native_res["success"]:
@@ -1252,7 +1298,11 @@ def connect_targets(
                 "message": "Unable to connect conductors: path is completely blocked by obstacles.",
             }
 
-    return route_single_group_internal(
+    if progress_state is not None:
+        progress_state[0] = 0
+        progress_state[1] = 1
+
+    res = route_single_group_internal(
         targets=targets,
         obstacles=obstacles,
         active_jumpers_for_crossings=active_jumpers_for_crossings,
@@ -1261,6 +1311,9 @@ def connect_targets(
         settings=settings,
         group_color=color
     )
+    if progress_state is not None:
+        progress_state[0] = 1
+    return res
 
 
 def connect_multiple_groups(
@@ -1270,7 +1323,8 @@ def connect_multiple_groups(
     jumpers: list[JumperWire],
     components: list[PlacedComponent],
     registry: Any,
-    settings: AutoConnectSettings
+    settings: AutoConnectSettings,
+    progress_state: Any = None,
 ) -> dict[str, Any]:
     """
     Routes connections for multiple conductor groups at the same time,
@@ -1318,7 +1372,8 @@ def connect_multiple_groups(
 
     if is_native_available():
         native_res = solve_groups_native(
-            config.cols, config.rows, settings, base_obstacles, all_pin_holes, list(jumpers), groups
+            config.cols, config.rows, settings, base_obstacles, all_pin_holes, list(jumpers), groups,
+            progress_arr=progress_state,
         )
         if native_res is not None:
             if native_res["success"]:
@@ -1359,7 +1414,11 @@ def connect_multiple_groups(
     best_result = None
     best_cost = math.inf
 
-    for seed_perm in perms:
+    if progress_state is not None:
+        progress_state[0] = 0
+        progress_state[1] = len(perms)
+
+    for perm_idx, seed_perm in enumerate(perms):
         cur_perm = list(seed_perm)
         for attempt in range(min(6, len(groups) + 1)):
             perm_obstacles = set(base_obstacles)
@@ -1425,6 +1484,12 @@ def connect_multiple_groups(
             # Conflict-directed bump
             failed_g = cur_perm.pop(failed_pos)
             cur_perm.insert(0 if attempt % 2 == 0 else failed_pos // 2, failed_g)
+
+        if progress_state is not None:
+            progress_state[0] = perm_idx + 1
+
+    if progress_state is not None:
+        progress_state[0] = len(perms)
 
     if best_result is not None:
         return best_result

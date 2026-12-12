@@ -1,19 +1,83 @@
 """
 Native C++ router loader and ctypes bridge for PerfBoardMaker.
-Falls back gracefully if router_core.dll cannot be loaded.
+Supports Windows (.dll), Linux (.so), and macOS (.dylib), auto-compiling
+from router_core.cpp on Unix if g++/clang++ is available, and falls back
+gracefully to Python if no native library can be loaded.
 """
 import ctypes
 from ctypes import c_int32, c_int64, POINTER
 import os
+import shutil
+import subprocess
+import sys
 from typing import Any
 
 
+def _native_lib_filename() -> str:
+    if sys.platform.startswith("win"):
+        return "router_core.dll"
+    if sys.platform == "darwin":
+        return "router_core.dylib"
+    return "router_core.so"
+
+
+def _try_auto_build_unix(cpp_path: str, lib_name: str, primary_dir: str) -> str | None:
+    if sys.platform.startswith("win") or not os.path.isfile(cpp_path):
+        return None
+    compiler = shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
+    if not compiler:
+        return None
+
+    target_dir = primary_dir if os.access(primary_dir, os.W_OK) else os.path.expanduser("~/.cache/perfboardmaker")
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError:
+        return None
+
+    out_path = os.path.join(target_dir, lib_name)
+    if os.path.isfile(out_path):
+        try:
+            if os.path.getmtime(out_path) >= os.path.getmtime(cpp_path):
+                return out_path
+        except OSError:
+            pass
+
+    cmd = [compiler, "-O3", "-shared", "-fPIC", "-std=c++17", "-pthread", cpp_path, "-o", out_path]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        if res.returncode == 0 and os.path.isfile(out_path):
+            return out_path
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _load_native_lib():
-    dll_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "router_core.dll")
-    if not os.path.isfile(dll_path):
+    native_dir = os.path.dirname(os.path.abspath(__file__))
+    lib_name = _native_lib_filename()
+    lib_path = os.path.join(native_dir, lib_name)
+    cpp_path = os.path.join(native_dir, "router_core.cpp")
+
+    if not sys.platform.startswith("win"):
+        needs_build = not os.path.isfile(lib_path)
+        if not needs_build and os.path.isfile(cpp_path):
+            try:
+                needs_build = os.path.getmtime(cpp_path) > os.path.getmtime(lib_path)
+            except OSError:
+                pass
+        if needs_build:
+            built_path = _try_auto_build_unix(cpp_path, lib_name, native_dir)
+            if built_path:
+                lib_path = built_path
+        elif not os.path.isfile(lib_path):
+            cache_path = os.path.join(os.path.expanduser("~/.cache/perfboardmaker"), lib_name)
+            if os.path.isfile(cache_path):
+                lib_path = cache_path
+
+    if not os.path.isfile(lib_path):
         return None
     try:
-        lib = ctypes.CDLL(dll_path)
+        lib = ctypes.CDLL(lib_path)
         lib.rc_free_buffer.argtypes = [POINTER(c_int32)]
         lib.rc_free_buffer.restype = None
         lib.rc_solve_multi.argtypes = [
@@ -26,6 +90,18 @@ def _load_native_lib():
             POINTER(c_int32),
         ]
         lib.rc_solve_multi.restype = POINTER(c_int32)
+        if hasattr(lib, "rc_solve_multi_with_progress"):
+            lib.rc_solve_multi_with_progress.argtypes = [
+                c_int32, c_int32,
+                POINTER(c_int64),
+                POINTER(c_int32), c_int32,
+                POINTER(c_int32), c_int32,
+                POINTER(c_int32), c_int32,
+                POINTER(c_int32), c_int32,
+                POINTER(c_int32),
+                POINTER(c_int32),
+            ]
+            lib.rc_solve_multi_with_progress.restype = POINTER(c_int32)
         return lib
     except OSError:
         return None
@@ -58,6 +134,7 @@ def solve_groups_native(
     all_pin_holes: set[tuple[int, int]],
     existing_jumpers: list[Any],
     groups: list[Any],
+    progress_arr: Any = None,
 ) -> dict[str, Any] | None:
     """
     Solves single or multiple AutoConnect groups using compiled native C++ router_core.dll.
@@ -67,13 +144,14 @@ def solve_groups_native(
     if lib is None:
         return None
 
-    settings_arr = (c_int64 * 6)(
+    settings_arr = (c_int64 * 7)(
         int(settings.cost_solder_move),
         int(settings.cost_solder_turn),
         int(settings.cost_jumper_start),
         int(settings.cost_jumper_move),
         int(settings.cost_jumper_turn),
         int(settings.cost_jumper_cross),
+        1 if getattr(settings, "allow_multiple_jumpers_per_hole", False) else 0,
     )
 
     obs_flat = [r * cols + c for c, r in base_obstacles if 0 <= c < cols and 0 <= r < rows]
@@ -110,15 +188,27 @@ def solve_groups_native(
     g_ptr, _ = _pack_i32_arr(g_flat)
 
     out_len = c_int32(0)
-    res_ptr = lib.rc_solve_multi(
-        c_int32(cols), c_int32(rows),
-        settings_arr,
-        obs_ptr, c_int32(n_obs),
-        pins_ptr, c_int32(n_pins),
-        j_ptr, c_int32(n_existing_j),
-        g_ptr, c_int32(len(groups)),
-        ctypes.byref(out_len),
-    )
+    if progress_arr is not None and hasattr(lib, "rc_solve_multi_with_progress"):
+        res_ptr = lib.rc_solve_multi_with_progress(
+            c_int32(cols), c_int32(rows),
+            settings_arr,
+            obs_ptr, c_int32(n_obs),
+            pins_ptr, c_int32(n_pins),
+            j_ptr, c_int32(n_existing_j),
+            g_ptr, c_int32(len(groups)),
+            ctypes.byref(out_len),
+            progress_arr,
+        )
+    else:
+        res_ptr = lib.rc_solve_multi(
+            c_int32(cols), c_int32(rows),
+            settings_arr,
+            obs_ptr, c_int32(n_obs),
+            pins_ptr, c_int32(n_pins),
+            j_ptr, c_int32(n_existing_j),
+            g_ptr, c_int32(len(groups)),
+            ctypes.byref(out_len),
+        )
 
     try:
         if not res_ptr or out_len.value <= 0:

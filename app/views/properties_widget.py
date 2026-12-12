@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QAbstractSpinBox, QToolButton, QComboBox, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QFrame, QScrollArea, QGroupBox, QGridLayout,
     QApplication, QInputDialog, QMessageBox, QSplitter, QSizePolicy, QButtonGroup, QCheckBox,
-    QListWidget, QListWidgetItem
+    QListWidget, QListWidgetItem, QProgressBar
 )
 from PyQt6.QtGui import QColor, QFont, QCursor, QIcon, QPainter, QPixmap, QPen
 from PyQt6.QtCore import Qt, pyqtSignal, QSettings, QSize, QRectF
@@ -1428,6 +1428,29 @@ class PropertiesWidget(QWidget):
         self.btn_optimize_board.clicked.connect(self.optimize_board_requested.emit)
         self.layout.addWidget(self.btn_optimize_board)
 
+        self.autoconnect_progress = QProgressBar()
+        self.autoconnect_progress.setRange(0, 0)
+        self.autoconnect_progress.setTextVisible(True)
+        self.autoconnect_progress.setFormat("Routing...")
+        self.autoconnect_progress.setFixedHeight(22)
+        self.autoconnect_progress.setStyleSheet("""
+            QProgressBar {
+                background-color: #1e1f22;
+                color: #ffffff;
+                border: 1px solid #4e5058;
+                border-radius: 4px;
+                text-align: center;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QProgressBar::chunk {
+                background-color: #5865f2;
+                border-radius: 3px;
+            }
+        """)
+        self.autoconnect_progress.hide()
+        self.layout.addWidget(self.autoconnect_progress)
+
         # 3. Routing Cost Weights
         cost_grp = QGroupBox("Routing Cost Weights")
         cost_grp.setStyleSheet("QGroupBox { font-weight: bold; color: #dbdee1; }")
@@ -1517,6 +1540,18 @@ class PropertiesWidget(QWidget):
         self.spin_j_cross.valueChanged.connect(self._on_cost_changed)
         row6.addWidget(self.spin_j_cross)
         c_layout.addLayout(row6)
+
+        self.chk_allow_multi_jumpers = QCheckBox("Multiple jumpers can go in one hole")
+        self.chk_allow_multi_jumpers.setChecked(
+            bool(getattr(self.autoconnect_settings, "allow_multiple_jumpers_per_hole", False))
+        )
+        self.chk_allow_multi_jumpers.setToolTip(
+            "When unchecked (default), at most one jumper wire end can connect to any hole.\n"
+            "When checked, multiple jumpers are allowed to share the same hole if needed."
+        )
+        self.chk_allow_multi_jumpers.setStyleSheet("color: #dbdee1; padding-top: 4px;")
+        self.chk_allow_multi_jumpers.toggled.connect(self._on_multi_jumpers_toggled)
+        c_layout.addWidget(self.chk_allow_multi_jumpers)
 
         self._populate_cost_presets_combo()
 
@@ -1635,6 +1670,49 @@ class PropertiesWidget(QWidget):
         all_presets = self._get_all_cost_presets()
         if preset_name in all_presets:
             self._apply_cost_tuple(all_presets[preset_name])
+
+    def start_routing_progress(self):
+        if hasattr(self, "btn_optimize_board"):
+            try:
+                self.btn_optimize_board.setEnabled(False)
+            except RuntimeError:
+                pass
+        if hasattr(self, "autoconnect_progress"):
+            try:
+                self.autoconnect_progress.setRange(0, 0)
+                self.autoconnect_progress.setFormat("Routing...")
+                self.autoconnect_progress.show()
+            except RuntimeError:
+                pass
+
+    def update_routing_progress(self, tried: int, total: int):
+        if hasattr(self, "autoconnect_progress"):
+            try:
+                if total > 0:
+                    self.autoconnect_progress.setRange(0, total)
+                    self.autoconnect_progress.setValue(min(tried, total))
+                    self.autoconnect_progress.setFormat(f"{tried}/{total} combinations tried")
+                else:
+                    self.autoconnect_progress.setRange(0, 0)
+                    self.autoconnect_progress.setFormat("Routing...")
+            except RuntimeError:
+                pass
+
+    def finish_routing_progress(self):
+        if hasattr(self, "autoconnect_progress"):
+            try:
+                self.autoconnect_progress.hide()
+            except RuntimeError:
+                pass
+        if hasattr(self, "btn_optimize_board"):
+            try:
+                self.btn_optimize_board.setEnabled(True)
+            except RuntimeError:
+                pass
+
+    def _on_multi_jumpers_toggled(self, checked: bool):
+        self.autoconnect_settings.allow_multiple_jumpers_per_hole = bool(checked)
+        self.autoconnect_settings_changed.emit(self.autoconnect_settings)
 
     def _on_cost_changed(self):
         if hasattr(self, "spin_s_move"):

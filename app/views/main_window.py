@@ -9,10 +9,13 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QToolBar, QStatusBar, QLabel, QDockWidget, QFileDialog,
     QMessageBox, QInputDialog, QComboBox, QWidget, QVBoxLayout, QHBoxLayout,
     QToolButton, QSplitter, QSplitterHandle, QPushButton, QMenu, QWidgetAction,
-    QProgressDialog, QDialog, QFormLayout, QDialogButtonBox,
+    QProgressDialog, QDialog, QFormLayout, QDialogButtonBox, QGraphicsOpacityEffect,
 )
 from PyQt6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QPainter, QColor
-from PyQt6.QtCore import Qt, QSize, QRectF, QTimer, QSettings, QObject, pyqtSignal
+from PyQt6.QtCore import (
+    Qt, QSize, QRect, QRectF, QPoint, QTimer, QSettings, QObject, QEvent, pyqtSignal,
+    QPropertyAnimation, QParallelAnimationGroup, QEasingCurve,
+)
 from app.models.board import BoardConfig, col_index_to_name
 from app.models.project import PROJECT_FILE_EXTENSION, PROJECT_FILE_FILTER, load_project_file
 from app.utils.autosave import save_autosave_snapshot, get_latest_autosave_file, get_all_autosave_files, AUTOSAVES_DIR
@@ -280,7 +283,33 @@ class MainWindow(QMainWindow):
             QDockWidget.DockWidgetFeature.DockWidgetMovable |
             QDockWidget.DockWidgetFeature.DockWidgetFloatable
         )
+        self.dock_toolbox.setTitleBarWidget(
+            self._create_dock_title_bar(
+                "Toolbox", self.dock_toolbox,
+                collapse_cb=lambda: self._on_toggle_toolbox(False),
+                collapse_symbol="◀",
+                collapse_tooltip="Minimize Components Panel into a small floating icon",
+                collapse_colors=("#d97706", "#fbbf24", "#f59e0b", "#fde68a"),
+                collapse_attr="btn_collapse_toolbox",
+            )
+        )
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_toolbox)
+
+        # Small floating icon to restore the Components/Toolbox panel when squeezed
+        self.btn_restore_toolbox = QPushButton("📦", self.viewport_host)
+        self.btn_restore_toolbox.setFixedSize(32, 32)
+        self.btn_restore_toolbox.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_restore_toolbox.setToolTip("Restore Components Panel")
+        self.btn_restore_toolbox.setStyleSheet(
+            "QPushButton {"
+            "  background-color: #d97706; color: #ffffff; border: 1px solid #fbbf24;"
+            "  border-radius: 6px; font-size: 15px; font-weight: bold;"
+            "}"
+            "QPushButton:hover { background-color: #f59e0b; border-color: #fde68a; }"
+        )
+        self.btn_restore_toolbox.move(10, 52)
+        self.btn_restore_toolbox.hide()
+        self.btn_restore_toolbox.clicked.connect(lambda: self._on_toggle_toolbox(True))
 
         # Properties Dock (Right)
         self.properties = PropertiesWidget(self.config, self)
@@ -290,7 +319,34 @@ class MainWindow(QMainWindow):
             QDockWidget.DockWidgetFeature.DockWidgetMovable |
             QDockWidget.DockWidgetFeature.DockWidgetFloatable
         )
+        self.dock_props.setTitleBarWidget(
+            self._create_dock_title_bar(
+                "Inspector", self.dock_props,
+                collapse_cb=lambda: self._on_toggle_props(False),
+                collapse_symbol="▶",
+                collapse_tooltip="Minimize Inspector Panel into a small floating icon",
+                collapse_colors=("#16a34a", "#4ade80", "#22c55e", "#86efac"),
+                collapse_attr="btn_collapse_props",
+            )
+        )
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_props)
+
+        # Small green floating icon to restore the Inspector panel when squeezed
+        self.btn_restore_props = QPushButton("🔧", self.viewport_host)
+        self.btn_restore_props.setFixedSize(32, 32)
+        self.btn_restore_props.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_restore_props.setToolTip("Restore Inspector Panel")
+        self.btn_restore_props.setStyleSheet(
+            "QPushButton {"
+            "  background-color: #16a34a; color: #ffffff; border: 1px solid #4ade80;"
+            "  border-radius: 6px; font-size: 15px; font-weight: bold;"
+            "}"
+            "QPushButton:hover { background-color: #22c55e; border-color: #86efac; }"
+        )
+        self.btn_restore_props.move(max(10, self.viewport_host.width() - 42), 10)
+        self.btn_restore_props.hide()
+        self.btn_restore_props.clicked.connect(lambda: self._on_toggle_props(True))
+        self.viewport_host.installEventFilter(self)
 
         # Connect Signals
         self._connect_signals()
@@ -352,6 +408,9 @@ class MainWindow(QMainWindow):
             cv.cutout_tool_synced.connect(self._on_canvas_cutout_tool_synced)
             cv.objects_unhidden.connect(self.properties.reset_visibility_states)
             cv.pmpart_imported.connect(self._on_pmpart_imported)
+            cv.routing_progress_started.connect(self.properties.start_routing_progress)
+            cv.routing_progress_updated.connect(self.properties.update_routing_progress)
+            cv.routing_progress_finished.connect(self.properties.finish_routing_progress)
 
         self.canvas.view_side_changed.connect(self._on_view_side_changed)
 
@@ -587,6 +646,14 @@ class MainWindow(QMainWindow):
         self.dock_toolbox.visibilityChanged.connect(self._on_toolbox_dock_visibility_changed)
         view_menu.addAction(self.act_toggle_toolbox)
 
+        self.act_toggle_props = QAction("🔧 Inspector Panel", self)
+        self.act_toggle_props.setCheckable(True)
+        self.act_toggle_props.setChecked(True)
+        self.act_toggle_props.setToolTip("Show or hide the right Inspector panel")
+        self.act_toggle_props.toggled.connect(self._on_toggle_props)
+        self.dock_props.visibilityChanged.connect(self._on_props_dock_visibility_changed)
+        view_menu.addAction(self.act_toggle_props)
+
         # --- SETTINGS MENU ---
         settings_menu = menubar.addMenu("&Settings")
         self.act_coord_labels = QAction("🔢 Coordinate Labels (Letters / Numbers)...", self)
@@ -598,9 +665,6 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.setIconSize(QSize(18, 18))
         self.addToolBar(tb)
-
-        tb.addAction(self.act_toggle_toolbox)
-        tb.addSeparator()
 
         # Undo / Redo actions
         tb.addAction(self.act_undo)
@@ -772,14 +836,286 @@ class MainWindow(QMainWindow):
         r_lbl = self.config.format_row_label(row)
         self.lbl_hole_coord.setText(f"Hole: {c_lbl}{r_lbl} (Col: {col}, Row: {row})")
 
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "viewport_host", None) and event.type() == QEvent.Type.Resize:
+            if hasattr(self, "btn_restore_props"):
+                self.btn_restore_props.move(max(10, self.viewport_host.width() - 42), 10)
+        return super().eventFilter(obj, event)
+
+    def _create_dock_title_bar(
+        self,
+        title: str,
+        dock: QDockWidget,
+        collapse_cb=None,
+        collapse_symbol: str = "◀",
+        collapse_tooltip: str = "",
+        collapse_colors: tuple[str, str, str, str] = ("#d97706", "#fbbf24", "#f59e0b", "#fde68a"),
+        collapse_attr: str = "",
+    ) -> QWidget:
+        bar = QWidget(dock)
+        bar.setFixedHeight(28)
+        bar.setStyleSheet(
+            "QWidget { background-color: #2b2d31; border-bottom: 1px solid #383a40; }"
+        )
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(10, 2, 6, 2)
+        layout.setSpacing(4)
+
+        lbl = QLabel(title.upper(), bar)
+        lbl.setStyleSheet(
+            "QLabel { border: none; color: #f2f3f5; font-weight: 600; font-size: 11px; letter-spacing: 0.5px; }"
+        )
+        layout.addWidget(lbl)
+        layout.addStretch()
+
+        if collapse_cb is not None:
+            bg, bd, hbg, hbd = collapse_colors
+            btn_collapse = QToolButton(bar)
+            btn_collapse.setText(collapse_symbol)
+            btn_collapse.setFixedSize(22, 20)
+            btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_collapse.setToolTip(collapse_tooltip)
+            btn_collapse.setStyleSheet(
+                "QToolButton {"
+                f"  background-color: {bg}; color: #ffffff; border: 1px solid {bd};"
+                "  border-radius: 4px; font-size: 11px; font-weight: bold; padding: 0px;"
+                "}"
+                f"QToolButton:hover {{ background-color: {hbg}; border-color: {hbd}; }}"
+            )
+            btn_collapse.clicked.connect(collapse_cb)
+            layout.addWidget(btn_collapse)
+            if collapse_attr:
+                setattr(self, collapse_attr, btn_collapse)
+
+        btn_float = QToolButton(bar)
+        btn_float.setText("↗")
+        btn_float.setFixedSize(22, 20)
+        btn_float.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_float.setToolTip(
+            f"Pop out {title} panel into a floating window (or dock it back)\n"
+            "Drag this title bar to move or dock to another side"
+        )
+        btn_float.setStyleSheet(
+            "QToolButton {"
+            "  background-color: #3b82f6; color: #ffffff; border: 1px solid #60a5fa;"
+            "  border-radius: 4px; font-size: 12px; font-weight: bold; padding: 0px;"
+            "}"
+            "QToolButton:hover { background-color: #2563eb; border-color: #93c5fd; }"
+        )
+        btn_float.clicked.connect(lambda: dock.setFloating(not dock.isFloating()))
+        dock.topLevelChanged.connect(lambda floating: btn_float.setText("↙" if floating else "↗"))
+        layout.addWidget(btn_float)
+        return bar
+
+    def _stop_dock_animation(self, key: str):
+        anim_attr = f"_{key}_anim_group"
+        overlay_attr = f"_{key}_anim_overlay"
+        flag_attr = f"_animating_{key}"
+        anim = getattr(self, anim_attr, None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            setattr(self, anim_attr, None)
+        overlay = getattr(self, overlay_attr, None)
+        if overlay is not None:
+            overlay.hide()
+            overlay.deleteLater()
+            setattr(self, overlay_attr, None)
+        setattr(self, flag_attr, False)
+
+    @staticmethod
+    def _sync_dock_action(action: QAction, visible: bool):
+        action.blockSignals(True)
+        action.setChecked(visible)
+        action.blockSignals(False)
+
+    def _toggle_dock_with_animation(
+        self,
+        key: str,
+        dock: QDockWidget,
+        restore_btn: QPushButton,
+        action: QAction,
+        visible: bool,
+        position_restore_cb=None,
+    ):
+        self._stop_dock_animation(key)
+        if not self.isVisible():
+            if dock.isVisible() != visible:
+                dock.setVisible(visible)
+            if not visible and position_restore_cb is not None:
+                position_restore_cb()
+            restore_btn.setVisible(not visible)
+            if not visible:
+                restore_btn.raise_()
+            self._sync_dock_action(action, visible)
+            return
+
+        flag_attr = f"_animating_{key}"
+        anim_attr = f"_{key}_anim_group"
+        overlay_attr = f"_{key}_anim_overlay"
+
+        if not visible:
+            if not dock.isVisible():
+                if position_restore_cb is not None:
+                    position_restore_cb()
+                restore_btn.show()
+                restore_btn.raise_()
+                self._sync_dock_action(action, False)
+                return
+
+            pixmap = dock.grab()
+            start_rect = QRect(
+                self.mapFromGlobal(dock.mapToGlobal(QPoint(0, 0))),
+                dock.size(),
+            )
+            setattr(self, flag_attr, True)
+            dock.hide()
+            if self.layout() is not None:
+                self.layout().activate()
+            if position_restore_cb is not None:
+                position_restore_cb()
+            end_rect = QRect(
+                self.mapFromGlobal(self.viewport_host.mapToGlobal(restore_btn.pos())),
+                restore_btn.size(),
+            )
+
+            overlay = QLabel(self)
+            overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            overlay.setPixmap(pixmap)
+            overlay.setScaledContents(True)
+            overlay.setGeometry(start_rect)
+            effect = QGraphicsOpacityEffect(overlay)
+            effect.setOpacity(1.0)
+            overlay.setGraphicsEffect(effect)
+            overlay.show()
+            overlay.raise_()
+            setattr(self, overlay_attr, overlay)
+
+            geo_anim = QPropertyAnimation(overlay, b"geometry")
+            geo_anim.setDuration(200)
+            geo_anim.setStartValue(start_rect)
+            geo_anim.setEndValue(end_rect)
+            geo_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            op_anim = QPropertyAnimation(effect, b"opacity")
+            op_anim.setDuration(200)
+            op_anim.setStartValue(1.0)
+            op_anim.setEndValue(0.25)
+            op_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            group = QParallelAnimationGroup(self)
+            group.addAnimation(geo_anim)
+            group.addAnimation(op_anim)
+
+            def _on_minimize_done():
+                self._stop_dock_animation(key)
+                if position_restore_cb is not None:
+                    position_restore_cb()
+                restore_btn.show()
+                restore_btn.raise_()
+                self._sync_dock_action(action, False)
+
+            group.finished.connect(_on_minimize_done)
+            setattr(self, anim_attr, group)
+            group.start()
+        else:
+            if dock.isVisible():
+                restore_btn.hide()
+                self._sync_dock_action(action, True)
+                return
+
+            if position_restore_cb is not None:
+                position_restore_cb()
+            start_rect = QRect(
+                self.mapFromGlobal(self.viewport_host.mapToGlobal(restore_btn.pos())),
+                restore_btn.size(),
+            )
+            setattr(self, flag_attr, True)
+            restore_btn.hide()
+            dock.show()
+            if self.layout() is not None:
+                self.layout().activate()
+            pixmap = dock.grab()
+            end_rect = QRect(
+                self.mapFromGlobal(dock.mapToGlobal(QPoint(0, 0))),
+                dock.size(),
+            )
+            dock.hide()
+
+            overlay = QLabel(self)
+            overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            overlay.setPixmap(pixmap)
+            overlay.setScaledContents(True)
+            overlay.setGeometry(start_rect)
+            effect = QGraphicsOpacityEffect(overlay)
+            effect.setOpacity(0.25)
+            overlay.setGraphicsEffect(effect)
+            overlay.show()
+            overlay.raise_()
+            setattr(self, overlay_attr, overlay)
+
+            geo_anim = QPropertyAnimation(overlay, b"geometry")
+            geo_anim.setDuration(200)
+            geo_anim.setStartValue(start_rect)
+            geo_anim.setEndValue(end_rect)
+            geo_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            op_anim = QPropertyAnimation(effect, b"opacity")
+            op_anim.setDuration(200)
+            op_anim.setStartValue(0.25)
+            op_anim.setEndValue(1.0)
+            op_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+            group = QParallelAnimationGroup(self)
+            group.addAnimation(geo_anim)
+            group.addAnimation(op_anim)
+
+            def _on_restore_done():
+                self._stop_dock_animation(key)
+                dock.show()
+                self._sync_dock_action(action, True)
+
+            group.finished.connect(_on_restore_done)
+            setattr(self, anim_attr, group)
+            group.start()
+
     def _on_toggle_toolbox(self, visible: bool):
-        if self.dock_toolbox.isVisible() != visible:
-            self.dock_toolbox.setVisible(visible)
+        self._toggle_dock_with_animation(
+            "toolbox", self.dock_toolbox, self.btn_restore_toolbox, self.act_toggle_toolbox, visible
+        )
 
     def _on_toolbox_dock_visibility_changed(self, visible: bool):
-        self.act_toggle_toolbox.blockSignals(True)
-        self.act_toggle_toolbox.setChecked(visible)
-        self.act_toggle_toolbox.blockSignals(False)
+        if getattr(self, "_animating_toolbox", False):
+            return
+        self._sync_dock_action(self.act_toggle_toolbox, visible)
+        if hasattr(self, "btn_restore_toolbox"):
+            if visible:
+                self.btn_restore_toolbox.hide()
+            else:
+                self.btn_restore_toolbox.show()
+                self.btn_restore_toolbox.raise_()
+
+    def _position_restore_props_btn(self):
+        if hasattr(self, "btn_restore_props") and hasattr(self, "viewport_host"):
+            self.btn_restore_props.move(max(10, self.viewport_host.width() - 42), 10)
+
+    def _on_toggle_props(self, visible: bool):
+        self._toggle_dock_with_animation(
+            "props", self.dock_props, self.btn_restore_props, self.act_toggle_props, visible,
+            position_restore_cb=self._position_restore_props_btn,
+        )
+
+    def _on_props_dock_visibility_changed(self, visible: bool):
+        if getattr(self, "_animating_props", False):
+            return
+        self._sync_dock_action(self.act_toggle_props, visible)
+        if hasattr(self, "btn_restore_props"):
+            if visible:
+                self.btn_restore_props.hide()
+            else:
+                self._position_restore_props_btn()
+                self.btn_restore_props.show()
+                self.btn_restore_props.raise_()
 
     def _open_coordinate_labels_dialog(self):
         dlg = QDialog(self)

@@ -42,8 +42,6 @@ QToolButton:pressed, QToolButton:checked {
 QDockWidget {
     color: #f2f3f5;
     font-weight: bold;
-    titlebar-close-icon: url(close.png);
-    titlebar-normal-icon: url(undock.png);
 }
 
 QDockWidget::title {
